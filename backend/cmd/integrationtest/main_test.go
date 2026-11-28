@@ -153,10 +153,10 @@ func TestRunAllTiersReportsExactSelectionAndPassCount(t *testing.T) {
 	if err := runWithDependencies(context.Background(), []string{"-tiers", "All"}, &output, deps); err != nil {
 		t.Fatal(err)
 	}
-	if len(*commands) != 4 { // one migration and all three registered tests
+	if len(*commands) != 5 { // one migration and all four registered tests
 		t.Fatalf("all tiers did not select every registry entry: %v", *commands)
 	}
-	if !strings.Contains(output.String(), "integration tests: selected=3 passed=3") {
+	if !strings.Contains(output.String(), "integration tests: selected=4 passed=4") {
 		t.Fatalf("missing exact result summary: %s", output.String())
 	}
 }

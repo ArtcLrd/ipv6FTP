@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { CONTRACTS_V2, ErrorEnvelopeSchema } from '../contractsV2';
+import { CONTRACTS_V2, ErrorEnvelopeSchema, UsernameAvailabilityResponseSchema } from '../contractsV2';
 
 // Shared with the Go contract tests; see backend/testdata/contracts/v2.
 const root = path.resolve(__dirname, '../../../../../backend/testdata/contracts/v2');
@@ -31,6 +31,16 @@ describe('v2 contract fixtures', () => {
   it('covers every contract type with at least one valid fixture', () => {
     const covered = new Set(list('valid').map((f) => f.split('.')[0]));
     for (const name of Object.keys(CONTRACTS_V2)) expect(covered.has(name)).toBe(true);
+  });
+});
+
+describe('username availability response', () => {
+  it('accepts only the exact available boolean shape', () => {
+    expect(UsernameAvailabilityResponseSchema.safeParse({ available: true }).success).toBe(true);
+    expect(UsernameAvailabilityResponseSchema.safeParse({ available: false }).success).toBe(true);
+    expect(UsernameAvailabilityResponseSchema.safeParse({ available: true, username: 'alice' }).success).toBe(false);
+    expect(UsernameAvailabilityResponseSchema.safeParse({ available: 'true' }).success).toBe(false);
+    expect(UsernameAvailabilityResponseSchema.safeParse({ exists: true }).success).toBe(false);
   });
 });
 

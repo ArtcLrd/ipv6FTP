@@ -1,6 +1,6 @@
 import VoiceEngine from '../../../../modules/voice-engine';
 import client from '../../../core/api/client';
-import { enrollRegisteredDevice } from '../enrollment';
+import { enrollRegisteredDevice, EnrollmentUncertainError } from '../enrollment';
 import { advanceIdentityGeneration } from '../generation';
 import { readRetainedProfile } from '../../../core/storage/secure';
 
@@ -81,4 +81,59 @@ it('discards a proof superseded by an identity change before submitting it', asy
 it('rejects a grant belonging to a different principal', async () => {
   finish.mockResolvedValueOnce(JSON.stringify({ ...grant, principal_id: challenge }));
   await expect(enrollRegisteredDevice('resume', 'alice', 'password')).rejects.toThrow('Enrollment account changed');
+});
+
+it('cancels during native proof before finish dispatch and cleans up in finally', async () => {
+  const controller = new AbortController();
+  let completeProof!: (value: string) => void;
+  begin.mockImplementationOnce(() => new Promise((resolve) => { completeProof = resolve; }));
+  const pending = enrollRegisteredDevice('resume', 'alice', 'password', { signal: controller.signal });
+  for (let i = 0; i < 20 && !completeProof; i++) await Promise.resolve();
+  expect(completeProof).toBeDefined();
+  controller.abort();
+  completeProof('A'.repeat(128));
+  await expect(pending).rejects.toThrow(/cancelled/);
+  expect(post.mock.calls.map(([path]) => path)).not.toContain('/api/v2/auth/enroll/finish');
+  expect(VoiceEngine.cancelEnrollmentProof).toHaveBeenCalledWith(challenge);
+});
+
+it('bounds a stalled native proof finalization and ignores its late result', async () => {
+  jest.useFakeTimers();
+  let resolveProof!: (value: string) => void;
+  let dispatched = false;
+  finish.mockImplementationOnce(() => new Promise((resolve) => { resolveProof = resolve; }));
+  const pending = enrollRegisteredDevice('resume', 'alice', 'password', { onFinishDispatched: () => { dispatched = true; } });
+  for (let i = 0; i < 20 && !dispatched; i++) await Promise.resolve();
+  expect(dispatched).toBe(true);
+  const rejected = expect(pending).rejects.toBeInstanceOf(EnrollmentUncertainError);
+  await jest.advanceTimersByTimeAsync(20_000);
+  await rejected;
+  resolveProof(JSON.stringify(grant));
+  await Promise.resolve();
+  expect(VoiceEngine.cancelEnrollmentProof).toHaveBeenCalledWith(challenge);
+  jest.useRealTimers();
+});
+
+it('treats a finish deadline as uncertain, ignores a late response, and preserves proof cleanup', async () => {
+  jest.useFakeTimers();
+  let resolveFinish!: (value: unknown) => void;
+  let dispatched = false;
+  post.mockImplementation((path: string, ...args: any[]) => {
+    if (path.endsWith('/finish')) return new Promise((resolve) => { resolveFinish = resolve; });
+    return Promise.resolve({ data: path.endsWith('/resume') ? { setup_grant: 'setup', expires_in_seconds: 900 } : path.endsWith('/challenge') ? {
+      challenge_id: challenge, principal_id: principal, nonce: 'A'.repeat(43), server_key_id: 'k1', expires_in_seconds: 120,
+    } : { handshake: 'A'.repeat(64) } });
+  });
+  const pending = enrollRegisteredDevice('resume', 'alice', 'password', { onFinishDispatched: () => { dispatched = true; } });
+  for (let i = 0; i < 20 && !dispatched; i++) await Promise.resolve();
+  expect(dispatched).toBe(true);
+  const rejected = expect(pending).rejects.toBeInstanceOf(EnrollmentUncertainError);
+  await jest.advanceTimersByTimeAsync(20_000);
+  await rejected;
+  resolveFinish({ data: { handshake: 'A'.repeat(64) } });
+  await Promise.resolve();
+  expect(finish).not.toHaveBeenCalled();
+  expect(VoiceEngine.finishEnrollmentProof).not.toHaveBeenCalled();
+  expect(VoiceEngine.cancelEnrollmentProof).toHaveBeenCalledWith(challenge);
+  jest.useRealTimers();
 });

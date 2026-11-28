@@ -58,12 +58,6 @@ export const AuthResponseSchema = z.object({
 
 export type AuthResponse = z.infer<typeof AuthResponseSchema>;
 
-// ── Check Username Schema ───────────────────────────────────────────────────
-export const CheckUsernameResponseSchema = z.object({
-  exists: z.boolean(),
-  username: z.string(),
-});
-
 // ── Contact Schema ──────────────────────────────────────────────────────────
 export const ContactSchema = z.object({
   id: z.string(),

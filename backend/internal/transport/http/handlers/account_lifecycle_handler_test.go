@@ -129,6 +129,13 @@ func TestUsernameAvailabilityIsPublicAndGetOnly(t *testing.T) {
 	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"available":true`) {
 		t.Fatalf("%d %s", rr.Code, rr.Body.String())
 	}
+	rr = get(h.UsernameAvailability, "/api/v2/usernames/availability?username=taken_name", "")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"available":false`) {
+		t.Fatalf("taken username response: %d %s", rr.Code, rr.Body.String())
+	}
+	if len(api.calls) != 2 || api.calls[0] != "avail:free_name" || api.calls[1] != "avail:taken_name" {
+		t.Fatalf("unexpected availability calls: %v", api.calls)
+	}
 	if rr := post(h.UsernameAvailability, `{}`, ""); rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST accepted: %d", rr.Code)
 	}

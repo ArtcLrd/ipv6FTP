@@ -16,7 +16,7 @@ jest.mock('../../../core/api/client', () => ({ __esModule: true, default: { post
 jest.mock('../../../core/api/interceptors', () => ({ refreshCredentials: jest.fn() }));
 jest.mock('../../../core/storage/secure', () => ({ readRetainedProfile: jest.fn().mockResolvedValue(null), writeRetainedProfile: jest.fn().mockResolvedValue(undefined), readProfileRemoval: jest.fn().mockResolvedValue(null), writeProfileRemoval: jest.fn().mockResolvedValue(undefined), getTokens: jest.fn(), clearTokens: jest.fn(), storeTokens: jest.fn(), markRefreshUncertain: jest.fn(), getOrCreateInstallationID: jest.fn(), CredentialStorageError: jest.requireActual('../../../core/storage/secure').CredentialStorageError }));
 jest.mock('../../../../modules/voice-engine', () => ({ __esModule: true, default: { identityFingerprint: jest.fn().mockResolvedValue('a'.repeat(64)), removeProfile: jest.fn().mockResolvedValue(undefined) } }));
-jest.mock('../enrollment', () => ({ enrollRegisteredDevice: jest.fn() }));
+jest.mock('../enrollment', () => ({ enrollRegisteredDevice: jest.fn(), EnrollmentUncertainError: jest.requireActual('../enrollment').EnrollmentUncertainError }));
 jest.mock('../../call/nativeVoice', () => ({ nativeVoiceCoordinator: { stopForSessionEnd: jest.fn() } }));
 jest.mock('../../../app/providers', () => ({ queryClient: { cancelQueries: jest.fn(), clear: jest.fn() } }));
 jest.mock('../../../config/env', () => ({ API_BASE_URL: 'https://example.test' }));
@@ -43,6 +43,16 @@ function useEnrolledCredentials() {
     version: 2, principalId: enrolledID, deviceId: enrolledID, sessionId: enrolledID, generation: 2,
   } });
 }
+
+it('uses the exact V2 advisory username availability contract', async () => {
+  (client.get as jest.Mock).mockResolvedValueOnce({ data: { available: false } });
+  await expect(auth.checkUsernameAvailability(' alice ')).resolves.toEqual({ available: false });
+  expect(client.get).toHaveBeenCalledWith('/api/v2/usernames/availability', expect.objectContaining({
+    public: true, params: { username: 'alice' },
+  }));
+  (client.get as jest.Mock).mockResolvedValueOnce({ data: { available: true, reserved: true } });
+  await expect(auth.checkUsernameAvailability('alice')).rejects.toThrow();
+});
 
 it('shows update guidance when bootstrap returns typed upgrade required', async () => {
   useEnrolledCredentials();
@@ -339,6 +349,33 @@ it('rejects a late enrollment response after logout without storing credentials'
   expect(useAuthStore.getState().hasIdentity).toBe(false);
 });
 
+it('cancels a pre-finish attempt, fences its late result, and permits sign-in reconciliation', async () => {
+  useAuthStore.getState().clearAuth();
+  let finishLate!: (grant: any) => void;
+  let options: any;
+  (enrollRegisteredDevice as jest.Mock).mockImplementationOnce((_mode, _username, _password, enrollmentOptions) => {
+    options = enrollmentOptions;
+    return new Promise((resolve) => { finishLate = resolve; });
+  });
+  const controller = new AbortController();
+  const cancelled = auth.register('alice', 'password', { signal: controller.signal });
+  await Promise.resolve(); await Promise.resolve();
+  controller.abort();
+  expect(useAuthStore.getState().sessionStatus).toBe('signed_out');
+  useEnrolledCredentials();
+  (enrollRegisteredDevice as jest.Mock).mockResolvedValueOnce({ access_token: 'new', refresh_token: 'refresh', principal_id: enrolledID,
+    device_id: enrolledID, session_id: enrolledID, generation: 3, account_state: 'active' });
+  (client.get as jest.Mock).mockResolvedValueOnce({ data: enrolledSnapshot });
+  await auth.login('alice', 'password');
+  finishLate({ access_token: 'late', refresh_token: 'late', principal_id: enrolledID, device_id: enrolledID,
+    session_id: enrolledID, generation: 2, account_state: 'active' });
+  await expect(cancelled).rejects.toThrow();
+  expect(options.signal).not.toBe(controller.signal);
+  expect(options.signal.aborted).toBe(true);
+  expect(storage.storeTokens).not.toHaveBeenCalledWith('late', 'late', expect.anything(), expect.anything());
+  expect(useAuthStore.getState().user?.id).toBe(enrolledID);
+});
+
 it('requires explicit logout before switching accounts', async () => {
   await expect(auth.login('second', 'password')).rejects.toThrow('Log out before');
   expect(client.post).not.toHaveBeenCalled();
@@ -357,6 +394,35 @@ it('clears old private projections before publishing the newly signed-in account
   expect(queryClient.clear).toHaveBeenCalled();
   expect(useUserStore.getState().currentIP).toBeNull();
   expect(useAuthStore.getState().user?.id).toBe(id);
+});
+
+it('bounds a stalled durable credential write, retires it, and ignores its late completion', async () => {
+  jest.useFakeTimers();
+  useAuthStore.getState().clearAuth();
+  const grant = { principal_id: enrolledID, device_id: enrolledID, session_id: enrolledID, generation: 2,
+    access_token: 'late-access', refresh_token: 'late-refresh', account_state: 'active' };
+  let finishDispatched = false;
+  let completeWrite!: () => void;
+  (enrollRegisteredDevice as jest.Mock).mockImplementation((_mode, _username, _password, options) => {
+    options.onFinishDispatched();
+    finishDispatched = true;
+    return Promise.resolve(grant);
+  });
+  (storage.storeTokens as jest.Mock).mockImplementationOnce(() => new Promise<void>((resolve) => { completeWrite = resolve; }));
+  const pending = auth.login('alice', 'password', { onFinishDispatched: () => undefined });
+  for (let i = 0; i < 10 && !completeWrite; i++) await Promise.resolve();
+  expect(finishDispatched).toBe(true);
+  expect(completeWrite).toBeDefined();
+  const rejected = expect(pending).rejects.toMatchObject({ name: 'EnrollmentUncertainError' });
+  await jest.advanceTimersByTimeAsync(20_000);
+  await rejected;
+  expect(storage.clearTokens).toHaveBeenCalled();
+  expect(useAuthStore.getState().sessionStatus).toBe('signed_out');
+  completeWrite();
+  await Promise.resolve(); await Promise.resolve();
+  expect(client.get).not.toHaveBeenCalled();
+  expect(useAuthStore.getState().sessionStatus).toBe('signed_out');
+  jest.useRealTimers();
 });
 
 it('keeps a newly enrolled account restricted until recovery setup completes', async () => {
@@ -391,7 +457,7 @@ it('allows password sign-in after enrollment commits but secure storage fails', 
     policy_version: 1, device_key_fingerprint: 'a'.repeat(64),
   } });
   await auth.login('alice', 'password');
-  expect(enrollRegisteredDevice).toHaveBeenLastCalledWith('resume', 'alice', 'password');
+  expect(enrollRegisteredDevice).toHaveBeenLastCalledWith('resume', 'alice', 'password', expect.objectContaining({ onFinishDispatched: expect.any(Function) }));
   expect(useAuthStore.getState().sessionStatus).toBe('setup');
 });
 

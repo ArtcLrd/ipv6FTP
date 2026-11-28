@@ -9,6 +9,12 @@
     },
     {
       "package": "internal/repository/accountsec",
+      "name": "TestPostgresUsernameAvailabilityAndRegistrationRace",
+      "tier": "High",
+      "reason": "Checks advisory username availability and authoritative registration/claim conflict handling."
+    },
+    {
+      "package": "internal/repository/accountsec",
       "name": "TestPostgresAccountEventIsolationAndRollback",
       "tier": "High",
       "reason": "Verifies account-event isolation and transactional rollback in persistent state."

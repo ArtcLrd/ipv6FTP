@@ -1,289 +1,184 @@
 import React from 'react';
 jest.mock('../../modules/auth/api', () => ({ removeSignedOutProfile: jest.fn() }));
 jest.mock('../../core/storage/secure', () => ({ readRetainedProfile: jest.fn().mockResolvedValue(null) }));
-import { render, fireEvent, waitFor } from '@testing-library/react-native';
+import { act, render, fireEvent, waitFor } from '@testing-library/react-native';
 import { LoginPage } from '../LoginPage';
-import { useCheckUsername, useLogin } from '../../modules/auth/hooks';
+import { useLogin } from '../../modules/auth/hooks';
 import { ERROR_COPY, AppError } from '../../core/api/appErrors';
-import { Alert } from 'react-native';
+import { Alert, BackHandler } from 'react-native';
 import { readRetainedProfile } from '../../core/storage/secure';
 import { removeSignedOutProfile } from '../../modules/auth/api';
 import { useAuthStore } from '../../modules/auth/store';
+import { logger } from '../../core/logger/logger';
 
-// Mock the hooks
-jest.mock('../../modules/auth/hooks', () => ({ useCheckUsername: jest.fn(), useLogin: jest.fn() }));
+jest.mock('../../modules/auth/hooks', () => ({ useLogin: jest.fn() }));
+jest.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+jest.mock('../../components/GridBackground', () => ({ GridBackground: ({ children }: any) => children }));
 
-// Mock Ionicons
-jest.mock('@expo/vector-icons', () => ({
-  Ionicons: 'Ionicons',
-}));
-
-// Mock GridBackground
-jest.mock('../../components/GridBackground', () => ({
-  GridBackground: ({ children }: any) => children,
-}));
-
-describe('LoginPage Component', () => {
-  let mockNavigation: any;
-  let mockCheckMutate: jest.Mock;
-  let mockLoginMutate: jest.Mock;
-  let mockCheckReset: jest.Mock;
-  let mockLoginReset: jest.Mock;
+describe('LoginPage', () => {
+  let navigation: any;
+  let mutate: jest.Mock;
+  let reset: jest.Mock;
 
   beforeEach(() => {
     jest.clearAllMocks();
-
-    mockNavigation = {
-      navigate: jest.fn(),
-    };
-
-    mockCheckMutate = jest.fn();
-    mockLoginMutate = jest.fn();
-    mockCheckReset = jest.fn();
-    mockLoginReset = jest.fn();
-
-    (useCheckUsername as jest.Mock).mockReturnValue({
-      mutate: mockCheckMutate,
-      isPending: false,
-      isError: false,
-      error: null,
-      reset: mockCheckReset,
-    });
-
-    (useLogin as jest.Mock).mockReturnValue({
-      mutate: mockLoginMutate,
-      isPending: false,
-      isError: false,
-      error: null,
-      reset: mockLoginReset,
-    });
+    navigation = { navigate: jest.fn(), reset: jest.fn(), addListener: jest.fn(() => jest.fn()) };
+    mutate = jest.fn();
+    reset = jest.fn();
+    (useLogin as jest.Mock).mockReturnValue({ mutate, isPending: false, isError: false, error: null, reset });
+    useAuthStore.getState().clearAuth();
   });
 
-  it('offers retry when the retained profile cannot be read during removal', async () => {
+  it('offers retry when retained-profile removal fails', async () => {
     (readRetainedProfile as jest.Mock).mockResolvedValueOnce({ principalId: 'one', scope: 'principal:one', username: 'alice' });
     (removeSignedOutProfile as jest.Mock).mockRejectedValueOnce(new Error('locked')).mockResolvedValueOnce(undefined);
-    useAuthStore.getState().clearAuth();
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
-    const view = render(<LoginPage navigation={mockNavigation} />);
+    const view = render(<LoginPage navigation={navigation} />);
     await waitFor(() => expect(view.getByText('Remove profile from this device')).toBeTruthy());
     fireEvent.press(view.getByText('Remove profile from this device'));
-    const confirm = alert.mock.calls[0][2]![1];
-    confirm.onPress!();
+    alert.mock.calls[0][2]![1].onPress!();
     await waitFor(() => expect(alert).toHaveBeenCalledTimes(2));
-    expect(alert.mock.calls[1][0]).toBe('Could not remove profile');
     alert.mock.calls[1][2]![1].onPress!();
     await waitFor(() => expect(removeSignedOutProfile).toHaveBeenCalledTimes(2));
     alert.mockRestore();
-  }, 20000);
-
-  it('should render the Username step initially', () => {
-    const { getByPlaceholderText, getByText, queryByPlaceholderText } = render(
-      <LoginPage navigation={mockNavigation} />
-    );
-
-    // Should find the username input
-    expect(getByPlaceholderText('Username or Email')).toBeTruthy();
-    expect(getByText('Continue')).toBeTruthy();
-    expect(getByText('Create an account')).toBeTruthy();
-
-    // Password fields should NOT be shown
-    expect(queryByPlaceholderText('Password')).toBeNull();
   });
 
-  it('should not allow continuing with an empty username', () => {
-    const { getByText } = render(<LoginPage navigation={mockNavigation} />);
-    const continueButton = getByText('Continue');
-
-    fireEvent.press(continueButton);
-
-    // mutate should not have been called because username is empty
-    expect(mockCheckMutate).not.toHaveBeenCalled();
+  it('uses explicit username-only sign-in without probing or auto-routing historical names', async () => {
+    const view = render(<LoginPage navigation={navigation} />);
+    const input = view.getByPlaceholderText('Username');
+    fireEvent.changeText(input, 'Legacy.Name');
+    fireEvent.press(view.getByText('Continue to sign in'));
+    await waitFor(() => expect(view.getByPlaceholderText('Password')).toBeTruthy());
+    fireEvent.changeText(view.getByPlaceholderText('Password'), 'password');
+    fireEvent.press(view.getByText('Sign In'));
+    expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ username: 'Legacy.Name', password: 'password', signal: expect.anything() }), expect.any(Object));
+    expect(navigation.navigate).not.toHaveBeenCalledWith('Register', expect.anything());
   });
 
-  it('should transition to password step when username exists', async () => {
-    // Set up mock implementation for successful username check where user exists
-    mockCheckMutate.mockImplementation((username, { onSuccess }) => {
-      onSuccess({ exists: true });
-    });
-
-    const { getByPlaceholderText, getByText, queryByPlaceholderText } = render(
-      <LoginPage navigation={mockNavigation} />
-    );
-
-    const usernameInput = getByPlaceholderText('Username or Email');
-    const continueButton = getByText('Continue');
-
-    // Type a username
-    fireEvent.changeText(usernameInput, 'alice');
-    fireEvent.press(continueButton);
-
-    expect(mockCheckMutate).toHaveBeenCalledWith('alice', expect.any(Object));
-
-    // Wait for step transition to update React state
-    await waitFor(() => {
-      expect(getByPlaceholderText('Password')).toBeTruthy();
-    });
-
-    expect(getByText('alice')).toBeTruthy();
-    expect(getByText('Not you?')).toBeTruthy();
-    expect(getByText('Sign In')).toBeTruthy();
-
-    // Username input should now be gone from view
-    expect(queryByPlaceholderText('Username or Email')).toBeNull();
+  it('cancels pre-finish enrollment back to the sign-in entry', async () => {
+    let variables: any;
+    mutate.mockImplementation((args) => { variables = args; });
+    const view = render(<LoginPage navigation={navigation} />);
+    fireEvent.changeText(view.getByPlaceholderText('Username'), 'alice');
+    fireEvent.press(view.getByText('Continue to sign in'));
+    await waitFor(() => expect(view.getByPlaceholderText('Password')).toBeTruthy());
+    fireEvent.changeText(view.getByPlaceholderText('Password'), 'password');
+    fireEvent.press(view.getByText('Sign In'));
+    fireEvent.press(view.getByText('Cancel'));
+    expect(variables.signal.aborted).toBe(true);
+    expect(view.getByPlaceholderText('Username')).toBeTruthy();
   });
 
-  it('should navigate to Register screen when username does not exist', () => {
-    mockCheckMutate.mockImplementation((username, { onSuccess }) => {
-      onSuccess({ exists: false });
-    });
+  it('aborts and fences a pending sign-in when changing username', async () => {
+    let variables: any;
+    let callbacks: any;
+    mutate.mockImplementation((args, options) => { variables = args; callbacks = options; });
+    const view = render(<LoginPage navigation={navigation} />);
+    fireEvent.changeText(view.getByPlaceholderText('Username'), 'alice');
+    fireEvent.press(view.getByText('Continue to sign in'));
+    await waitFor(() => expect(view.getByPlaceholderText('Password')).toBeTruthy());
+    fireEvent.changeText(view.getByPlaceholderText('Password'), 'password');
+    fireEvent.press(view.getByText('Sign In'));
 
-    const { getByPlaceholderText, getByText } = render(
-      <LoginPage navigation={mockNavigation} />
-    );
+    fireEvent.press(view.getByText('Not you?'));
+    expect(variables.signal.aborted).toBe(true);
+    expect(view.getByPlaceholderText('Username')).toBeTruthy();
 
-    const usernameInput = getByPlaceholderText('Username or Email');
-    const continueButton = getByText('Continue');
-
-    fireEvent.changeText(usernameInput, 'newuser');
-    fireEvent.press(continueButton);
-
-    expect(mockCheckMutate).toHaveBeenCalledWith('newuser', expect.any(Object));
-    expect(mockNavigation.navigate).toHaveBeenCalledWith('Register', { username: 'newuser' });
+    useAuthStore.getState().setSessionStatus('authenticated');
+    callbacks.onSuccess();
+    expect(navigation.reset).not.toHaveBeenCalled();
+    expect(navigation.navigate).not.toHaveBeenCalledWith('MainTabs');
   });
 
-  it('should display normalized error message when username check fails', () => {
-    const networkError = new AppError(ERROR_COPY.NETWORK_OFFLINE, 'network', 'OFFLINE');
-    (useCheckUsername as jest.Mock).mockReturnValue({
-      mutate: mockCheckMutate,
-      isPending: false,
-      isError: true,
-      error: networkError,
-      reset: mockCheckReset,
-    });
-
-    mockCheckMutate.mockImplementation((username, { onError }) => {
-      onError(networkError);
-    });
-
-    const { getByPlaceholderText, getByText } = render(
-      <LoginPage navigation={mockNavigation} />
-    );
-
-    const usernameInput = getByPlaceholderText('Username or Email');
-    const continueButton = getByText('Continue');
-
-    fireEvent.changeText(usernameInput, 'alice');
-    fireEvent.press(continueButton);
-
-    // Verify error copy is presented to user
-    expect(getByText(ERROR_COPY.NETWORK_OFFLINE)).toBeTruthy();
+  it('keeps enrollment progress bounded and non-dismissible after finish dispatch', async () => {
+    mutate.mockImplementation((args) => args.onFinishDispatched());
+    const view = render(<LoginPage navigation={navigation} />);
+    fireEvent.changeText(view.getByPlaceholderText('Username'), 'alice');
+    fireEvent.press(view.getByText('Continue to sign in'));
+    await waitFor(() => expect(view.getByPlaceholderText('Password')).toBeTruthy());
+    fireEvent.changeText(view.getByPlaceholderText('Password'), 'password');
+    fireEvent.press(view.getByText('Sign In'));
+    expect(view.getByText(/Finishing securely/)).toBeTruthy();
+    expect(view.queryByText('Cancel')).toBeNull();
   });
 
-  it('should trigger login request and handle success on the password step', async () => {
-    // 1. Move to password step
-    mockCheckMutate.mockImplementation((username, { onSuccess }) => {
-      onSuccess({ exists: true });
+  it('consumes Android and navigation back while enrollment finish is pending', async () => {
+    let beforeRemoveListener: ((event: any) => void) | undefined;
+    const preventDefault = jest.fn();
+    navigation.addListener.mockImplementation((_event: string, listener: (event: any) => void) => {
+      beforeRemoveListener = listener;
+      return jest.fn();
+    });
+    const removeBackListener = jest.fn();
+    let hardwareBackPress: (() => boolean) | undefined;
+    const hardwareBackSpy = jest.spyOn(BackHandler, 'addEventListener').mockImplementation((eventName, listener) => {
+      expect(eventName).toBe('hardwareBackPress');
+      hardwareBackPress = listener as () => boolean;
+      return { remove: removeBackListener };
     });
 
-    const { getByPlaceholderText, getByText } = render(
-      <LoginPage navigation={mockNavigation} />
-    );
+    try {
+      mutate.mockImplementation((args) => args.onFinishDispatched());
+      const view = render(<LoginPage navigation={navigation} />);
+      fireEvent.changeText(view.getByPlaceholderText('Username'), 'alice');
+      fireEvent.press(view.getByText('Continue to sign in'));
+      await waitFor(() => expect(view.getByPlaceholderText('Password')).toBeTruthy());
+      fireEvent.changeText(view.getByPlaceholderText('Password'), 'password');
+      fireEvent.press(view.getByText('Sign In'));
 
-    const usernameInput = getByPlaceholderText('Username or Email');
-    fireEvent.changeText(usernameInput, 'alice');
-    fireEvent.press(getByText('Continue'));
-
-    // Wait for step transition
-    let passwordInput: any;
-    await waitFor(() => {
-      passwordInput = getByPlaceholderText('Password');
-    });
-
-    // 2. Perform login request
-    mockLoginMutate.mockImplementation(({ username, password }, options) => {
-      if (options && typeof options.onSuccess === 'function') {
-        options.onSuccess({ id: '1', username: 'alice' });
-      }
-    });
-
-    const signInButton = getByText('Sign In');
-    fireEvent.changeText(passwordInput, 'secret123');
-    fireEvent.press(signInButton);
-
-    expect(mockLoginMutate).toHaveBeenCalledWith(
-      { username: 'alice', password: 'secret123' },
-      expect.any(Object)
-    );
+      expect(view.getByText(/Finishing securely/)).toBeTruthy();
+      expect(hardwareBackPress).toBeDefined();
+      expect(hardwareBackPress!()).toBe(true);
+      expect(beforeRemoveListener).toBeDefined();
+      beforeRemoveListener!({ preventDefault });
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+    } finally {
+      hardwareBackSpy.mockRestore();
+    }
   });
 
-  it('should display error when sign in fails', async () => {
-    // 1. Move to password step
-    mockCheckMutate.mockImplementation((username, { onSuccess }) => {
-      onSuccess({ exists: true });
-    });
-
-    const loginError = new AppError('Wrong password.', 'auth', 'UNAUTHORIZED');
-    (useLogin as jest.Mock).mockReturnValue({
-      mutate: mockLoginMutate,
-      isPending: false,
-      isError: true,
-      error: loginError,
-      reset: mockLoginReset,
-    });
-
-    const { getByPlaceholderText, getByText } = render(
-      <LoginPage navigation={mockNavigation} />
-    );
-
-    const usernameInput = getByPlaceholderText('Username or Email');
-    fireEvent.changeText(usernameInput, 'alice');
-    fireEvent.press(getByText('Continue'));
-
-    let passwordInput: any;
-    await waitFor(() => {
-      passwordInput = getByPlaceholderText('Password');
-    });
-
-    mockLoginMutate.mockImplementation(({ username, password }, { onError }) => {
-      onError(loginError);
-    });
-
-    const signInButton = getByText('Sign In');
-    fireEvent.changeText(passwordInput, 'wrongpassword');
-    fireEvent.press(signInButton);
-
-    expect(getByText('Wrong password.')).toBeTruthy();
+  it('shows resume guidance after cancelling account creation', () => {
+    const view = render(<LoginPage navigation={navigation} route={{ params: { notice: 'Registration may have started. Sign in with your password to resume setup.' } }} />);
+    expect(view.getByText(/Registration may have started/)).toBeTruthy();
   });
 
-  it('should navigate back to username step and reset state on "Not you?" press', async () => {
-    mockCheckMutate.mockImplementation((username, { onSuccess }) => {
-      onSuccess({ exists: true });
-    });
+  it('offers a manual create-account route only', () => {
+    const view = render(<LoginPage navigation={navigation} />);
+    fireEvent.press(view.getByText('Create an account'));
+    expect(navigation.navigate).toHaveBeenCalledWith('Register', { username: '' });
+    expect(mutate).not.toHaveBeenCalled();
+  });
 
-    const { getByPlaceholderText, getByText, queryByPlaceholderText } = render(
-      <LoginPage navigation={mockNavigation} />
-    );
+  it('does not send a handled sign-in failure to the error console', async () => {
+    let onError: ((error: unknown) => void) | undefined;
+    mutate.mockImplementation((_variables, callbacks) => { onError = callbacks.onError; });
+    const errorLog = jest.spyOn(logger, 'error');
+    const debugLog = jest.spyOn(logger, 'debug');
+    const view = render(<LoginPage navigation={navigation} />);
+    fireEvent.changeText(view.getByPlaceholderText('Username'), 'alice');
+    fireEvent.press(view.getByText('Continue to sign in'));
+    await waitFor(() => expect(view.getByPlaceholderText('Password')).toBeTruthy());
+    fireEvent.changeText(view.getByPlaceholderText('Password'), 'password');
+    fireEvent.press(view.getByText('Sign In'));
 
-    const usernameInput = getByPlaceholderText('Username or Email');
-    fireEvent.changeText(usernameInput, 'alice');
-    fireEvent.press(getByText('Continue'));
+    act(() => onError?.(new AppError('Authentication failed', 'auth', 'FORBIDDEN')));
 
-    await waitFor(() => {
-      expect(getByPlaceholderText('Password')).toBeTruthy();
-    });
+    expect(errorLog).not.toHaveBeenCalled();
+    expect(debugLog).toHaveBeenCalledWith('Sign in attempt failed');
+    errorLog.mockRestore();
+    debugLog.mockRestore();
+  });
 
-    // Press "Not you?"
-    const notYouButton = getByText('Not you?');
-    fireEvent.press(notYouButton);
-
-    // React state should reset step to 'username' and clear fields
-    await waitFor(() => {
-      expect(getByPlaceholderText('Username or Email')).toBeTruthy();
-    });
-
-    expect(queryByPlaceholderText('Password')).toBeNull();
-    expect(mockCheckReset).toHaveBeenCalled();
-    expect(mockLoginReset).toHaveBeenCalled();
+  it('reports sign-in errors and allows retry', async () => {
+    const error = new AppError(ERROR_COPY.NETWORK_OFFLINE, 'network', 'OFFLINE');
+    (useLogin as jest.Mock).mockReturnValue({ mutate, isPending: false, isError: true, error, reset });
+    const view = render(<LoginPage navigation={navigation} />);
+    fireEvent.changeText(view.getByPlaceholderText('Username'), 'alice');
+    fireEvent.press(view.getByText('Continue to sign in'));
+    await waitFor(() => expect(view.getByPlaceholderText('Password')).toBeTruthy());
+    expect(view.getByText(ERROR_COPY.NETWORK_OFFLINE)).toBeTruthy();
+    fireEvent.changeText(view.getByPlaceholderText('Password'), 'wrong');
+    fireEvent.press(view.getByText('Sign In'));
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 });
-

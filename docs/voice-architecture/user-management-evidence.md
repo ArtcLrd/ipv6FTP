@@ -1,5 +1,11 @@
 # User-management implementation evidence
 
+## U1 registered entry checkpoint — source and mocks only
+
+Expo source now has separate explicit registered sign-in and signup paths. Login performs no username-availability probe or automatic signup routing, so existing historical names are not screened by the new-account grammar. Signup exposes a manual advisory check through the existing public `GET /api/v2/usernames/availability`, parses only `{available: boolean}`, ignores/aborts stale checks after username edits, and leaves registration submit authoritative. Pre-finish cancellation aborts local enrollment work and returns to sign-in with resume guidance because registered-begin may already have committed. Once finish dispatches, entry/back navigation is blocked while a 20-second bounded result is pending; timeout/lost outcome is treated as uncertain, fenced from late activation, and reconciled through password sign-in.
+
+The modified Expo page/auth tests cover explicit entry and historical-name sign-in, advisory success/failure and stale response behavior, submit-time name conflict, pre-finish cancellation, post-finish navigation lock/deadline guidance, and enrollment proof cleanup/late-result fencing. Existing Go handler tests cover the public GET contract with fakes. `TestPostgresUsernameAvailabilityAndRegistrationRace` is prepared to verify the authoritative concurrent-claim behavior against explicitly configured isolated PostgreSQL, but has not been run. No U1 installed-app Android acceptance has been recorded; mocked/source tests do not establish native proof behavior, process interruption, durable storage, or end-to-end server acceptance. Tests were not run for this documentation-only update.
+
 Feature 6 mocked checks cover an inaccessible retained-profile record and a sign-in that begins while removal reads that record. The installed-app shared-phone handoff remains pending. No Android device or `adb` was available on the current PATH during this check.
 
 Feature 7: Go service, router, handler and bootstrap suites pass without database integration. Expo typechecking and the focused event-consumer tests pass, including duplicate delivery, gaps, an event arriving during an older snapshot, reconnect bounds and a late event after logout. Opt-in PostgreSQL tests for event isolation and rollback and for ticket replay, recipient isolation through the stream and cursor expiry are prepared but not run. Concurrent event production, retention cleanup, load and installed-device reconnect behavior also need execution against authorized targets. No database migration was run.
@@ -75,7 +81,7 @@ Expo registration and sign-in now invoke v2 enrollment, persist the session bind
 | 16 | Recovery complete | Partial | Service / handler fakes | Pending | Pending |
 | 17 | Fresh authentication | Partial | Service / handler fakes | Pending | Pending |
 | 18 | Profile | Partial | Service / handler fakes | Pending | Pending |
-| 19 | Username availability | Partial | Service / handler fakes | Pending | Pending |
+| 19 | Username availability | Existing Go GET contract; Expo advisory invocation and authoritative-submit UX in source | Go handler fakes and mocked Expo client/page coverage | Pending (`TestPostgresUsernameAvailabilityAndRegistrationRace` prepared) | Pending |
 | 20 | Change username | Partial | Service / handler fakes | Pending | Pending |
 | 21 | Request deletion | Partial | Service / handler fakes | Pending | Pending |
 | 22 | Deletion status | Partial | Service / handler fakes | Pending | Pending |

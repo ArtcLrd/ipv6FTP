@@ -34,10 +34,13 @@ interface LoginPageViewProps {
   setPassword: (val: string) => void;
   step: "username" | "password";
   isPending: boolean;
+  finishPending: boolean;
   usernameError: string | null;
   passwordError: string | null;
+  entryNotice?: string | null;
   onContinue: () => void;
   onLogin: () => void;
+  onCancelLogin: () => void;
   onRegister: () => void;
   onBackToUsername: () => void;
   onForgotPassword?: () => void;
@@ -53,10 +56,13 @@ export const LoginPageView = forwardRef<LoginPageViewRef, LoginPageViewProps>(
       setPassword,
       step,
       isPending,
+      finishPending,
       usernameError,
       passwordError,
+      entryNotice,
       onContinue,
       onLogin,
+      onCancelLogin,
       onRegister,
       onBackToUsername,
       onForgotPassword,
@@ -255,7 +261,7 @@ export const LoginPageView = forwardRef<LoginPageViewRef, LoginPageViewProps>(
                         ]}
                       >
                         <Input
-                          placeholder="Username or Email"
+                          placeholder="Username"
                           value={username}
                           onChangeText={setUsername}
                           autoCapitalize="none"
@@ -266,11 +272,12 @@ export const LoginPageView = forwardRef<LoginPageViewRef, LoginPageViewProps>(
                           style={inputSuccess ? styles.inputSuccess : undefined}
                           error={usernameError}
                         />
+                        {!!entryNotice && <Text accessibilityRole="text" style={styles.finishNotice}>{entryNotice}</Text>}
 
                         <View style={styles.spacer} />
 
                         <Button
-                          title="Continue"
+                          title="Continue to sign in"
                           onPress={onContinue}
                           disabled={!username.trim() || isPending}
                           loading={isPending}
@@ -325,7 +332,7 @@ export const LoginPageView = forwardRef<LoginPageViewRef, LoginPageViewProps>(
                           {username.trim()}
                         </Text>
 
-                        <TouchableOpacity
+                        {!finishPending && <TouchableOpacity
                           style={styles.changeUserBtn}
                           onPress={onBackToUsername}
                           activeOpacity={0.7}
@@ -336,9 +343,9 @@ export const LoginPageView = forwardRef<LoginPageViewRef, LoginPageViewProps>(
                             color={BrandColors.balticBlue}
                           />
                           <Text style={styles.changeUserText}>Not you?</Text>
-                        </TouchableOpacity>
+                        </TouchableOpacity>}
 
-                        {!!onForgotPassword && (
+                        {!finishPending && !!onForgotPassword && (
                           <TouchableOpacity
                             style={styles.changeUserBtn}
                             onPress={onForgotPassword}
@@ -363,11 +370,13 @@ export const LoginPageView = forwardRef<LoginPageViewRef, LoginPageViewProps>(
                         <View style={styles.spacer} />
 
                         <Button
-                          title="Sign In"
+                          title={finishPending ? "Finishing sign in…" : "Sign In"}
                           onPress={onLogin}
                           disabled={!password || isPending}
                           loading={isPending}
                         />
+                        {isPending && !finishPending && <Button title="Cancel" variant="secondary" onPress={onCancelLogin} />}
+                        {finishPending && <Text accessibilityRole="text" style={styles.finishNotice}>Finishing securely. Keep this screen open; if the result is uncertain, sign in again to reconcile.</Text>}
                       </Animated.View>
                     )}
                   </View>
@@ -451,6 +460,12 @@ const styles = StyleSheet.create({
     borderBottomColor: "rgba(0, 0, 0, 0.8)",
     borderRightColor: "rgba(0, 0, 0, 0.6)",
     borderRadius: 22,
+  },
+  finishNotice: {
+    color: "rgba(255,255,255,0.72)",
+    fontSize: 13,
+    textAlign: "center",
+    marginTop: 12,
   },
   stepContainer: {
     padding: CARD_PADDING,

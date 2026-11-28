@@ -17,19 +17,22 @@ export function useAuth() {
 
 export function useLogin() {
   return useMutation({
-    mutationFn: ({ username, password }: any) => authApi.login(username, password),
+    mutationFn: ({ username, password, signal, onFinishDispatched }: any) =>
+      authApi.login(username, password, { signal, onFinishDispatched }),
   });
 }
 
-export function useCheckUsername() {
+export function useUsernameAvailability() {
   return useMutation({
-    mutationFn: (username: string) => authApi.checkUsername(username),
+    mutationFn: ({ username, signal }: { username: string; signal?: AbortSignal }) =>
+      authApi.checkUsernameAvailability(username, signal),
   });
 }
 
 export function useRegister() {
   return useMutation({
-    mutationFn: ({ username, password }: any) => authApi.register(username, password),
+    mutationFn: ({ username, password, signal, onFinishDispatched }: any) =>
+      authApi.register(username, password, { signal, onFinishDispatched }),
   });
 }
 

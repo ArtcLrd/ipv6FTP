@@ -8,8 +8,9 @@ import {
   ScrollView,
   Animated,
   Dimensions,
+  BackHandler,
 } from "react-native";
-import { useRegister } from "../modules/auth/hooks";
+import { useRegister, useUsernameAvailability } from "../modules/auth/hooks";
 import { getApiErrorMessage } from "../core/api/errors";
 import { Theme } from "../theme";
 import { BrandColors } from "../theme/colors";
@@ -26,16 +27,21 @@ import { newPassword, newUsername } from '../core/api/contractsV2';
 const { width: SCREEN_W } = Dimensions.get("window");
 const CARD_W = Math.min(SCREEN_W * 0.88, 400);
 const CARD_PADDING = 28;
+const isEnrollmentUncertain = (error: unknown): boolean => error instanceof Error && error.name === 'EnrollmentUncertainError';
 
 export function RegisterPage({ navigation, route }: any) {
-  // Username may be pre-filled (and locked) when coming from the smart login flow
-  const prefillUsername: string = route?.params?.username ?? "";
-  const [isUsernameLocked, setUsernameLocked] = useState(prefillUsername.length > 0);
   const [errorMessage, setErrorMessage] = useState('');
-
-  const [username, setUsername] = useState(prefillUsername);
+  const [availabilityMessage, setAvailabilityMessage] = useState('');
+  const [finishPending, setFinishPending] = useState(false);
+  const [enrollmentPending, setEnrollmentPending] = useState(false);
+  const [needsSignIn, setNeedsSignIn] = useState(false);
+  const [username, setUsername] = useState(route?.params?.username ?? '');
   const [password, setPassword] = useState("");
+  const attempt = useRef(0);
+  const controller = useRef<AbortController | null>(null);
+  const availabilityController = useRef<AbortController | null>(null);
   const registerMutation = useRegister();
+  const availabilityMutation = useUsernameAvailability();
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(40)).current;
@@ -56,7 +62,50 @@ export function RegisterPage({ navigation, route }: any) {
     ]).start();
   }, [fadeAnim, slideAnim]);
 
+  const handleAvailabilityCheck = () => {
+    const checkedUsername = username.trim();
+    if (!newUsername.safeParse(checkedUsername.toLowerCase()).success) {
+      setAvailabilityMessage('Use 3–30 letters, numbers or underscores before checking.');
+      return;
+    }
+    availabilityController.current?.abort();
+    const requestController = new AbortController();
+    availabilityController.current = requestController;
+    const requestID = ++attempt.current;
+    setAvailabilityMessage('Checking availability…');
+    availabilityMutation.mutate({ username: checkedUsername.toLowerCase(), signal: requestController.signal }, {
+      onSuccess: (result) => {
+        if (requestController.signal.aborted || attempt.current !== requestID || username.trim() !== checkedUsername) return;
+        setAvailabilityMessage(result.available ? 'Username is available now; it may be claimed before you create the account.' : 'This username is unavailable.');
+      },
+      onError: (error) => {
+        if (requestController.signal.aborted || attempt.current !== requestID || username.trim() !== checkedUsername) return;
+        setAvailabilityMessage(getApiErrorMessage(error, 'Availability could not be checked. You can still submit; registration is authoritative.'));
+      },
+    });
+  };
+
+  const cancelEnrollment = () => {
+    if (finishPending) return;
+    attempt.current += 1;
+    controller.current?.abort();
+    controller.current = null;
+    registerMutation.reset();
+    setFinishPending(false);
+    setEnrollmentPending(false);
+    navigation.navigate('Login', { notice: 'Registration may have started. Sign in with your password to resume setup before trying registration again.' });
+  };
+
+  useEffect(() => {
+    if (!finishPending) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => true);
+    const beforeRemove = navigation.addListener?.('beforeRemove', (event: any) => event.preventDefault());
+    return () => { back.remove(); beforeRemove?.(); };
+  }, [finishPending, navigation]);
+  useEffect(() => () => { availabilityController.current?.abort(); controller.current?.abort(); }, []);
+
   const handleRegister = () => {
+    if (registerMutation.isPending || controller.current) return;
     setErrorMessage('');
     if (!newUsername.safeParse(username.trim().toLowerCase()).success) {
       setErrorMessage('Use 3–30 letters, numbers or underscores for your username.');
@@ -66,12 +115,24 @@ export function RegisterPage({ navigation, route }: any) {
       setErrorMessage('Password must be 15–128 characters and at most 512 bytes.');
       return;
     }
+    const attemptID = ++attempt.current;
+    const requestController = new AbortController();
+    controller.current = requestController;
+    setFinishPending(false);
+    setEnrollmentPending(true);
     registerMutation.mutate(
-      { username: username.trim(), password },
+      { username: username.trim(), password, signal: requestController.signal,
+        onFinishDispatched: () => { if (attempt.current === attemptID) setFinishPending(true); } },
       {
-        onSuccess: () => {},
+        onSuccess: () => { if (attempt.current === attemptID) { controller.current = null; setEnrollmentPending(false); } },
         onError: (error) => {
-          setUsernameLocked(false);
+          if (attempt.current !== attemptID) return;
+          controller.current = null;
+          setFinishPending(false);
+          setEnrollmentPending(false);
+          const uncertain = error instanceof CredentialStorageError || isEnrollmentUncertain(error) || error instanceof ZodError ||
+            (axios.isAxiosError(error) && (!error.response || error.response.status >= 500));
+          setNeedsSignIn(uncertain);
           setErrorMessage(error instanceof CredentialStorageError
             ? 'Your account may have been created, but this device could not save the session. Unlock your device, then try signing in.'
             : (error instanceof ZodError || (axios.isAxiosError(error) && (!error.response || error.response.status >= 500)))
@@ -132,56 +193,29 @@ export function RegisterPage({ navigation, route }: any) {
               <View style={styles.cardInner}>
                 <View style={styles.stepContainer}>
                   <Text style={styles.cardTitle}>New Account</Text>
-                  <Text style={styles.cardSubtitle}>
-                    {isUsernameLocked
-                      ? "Complete your profile to get started"
-                      : "Choose a username and password"}
-                  </Text>
+                  <Text style={styles.cardSubtitle}>Choose a username and password</Text>
 
                   {/* Username field */}
                   <View style={styles.inputGroup}>
-                    {isUsernameLocked ? (
-                      // Locked username — shown as a display badge, not editable
-                      <View style={styles.lockedRow}>
-                        <View style={styles.lockedField}>
-                          <Ionicons
-                            name="person-outline"
-                            size={16}
-                            color={BrandColors.balticBlue}
-                            style={styles.lockedIcon}
-                          />
-                          <Text style={styles.lockedUsername}>{username}</Text>
-                        </View>
-                        <View style={styles.lockedBadge}>
-                          <Ionicons
-                            name="checkmark-circle"
-                            size={14}
-                            color={BrandColors.balticBlue}
-                          />
-                          <Text style={styles.lockedBadgeText}>available</Text>
-                        </View>
-                      </View>
-                    ) : (
-                      <>
-                        <GlassInput
-                          placeholder="Username (min 3 chars)"
-                          value={username}
-                          onChangeText={(val) => {
-                            setUsername(val);
-                          }}
-                          autoCapitalize="none"
-                          autoCorrect={false}
-                          returnKeyType="next"
-                        />
-                        <InlineError
-                          type="validation"
-                          message="Username must be at least 3 characters."
-                          visible={
-                            username.length > 0 && username.trim().length < 3
-                          }
-                        />
-                      </>
-                    )}
+                    <GlassInput
+                      placeholder="Username (min 3 chars)"
+                      value={username}
+                      editable={!enrollmentPending}
+                      onChangeText={(val) => {
+                        availabilityController.current?.abort();
+                        attempt.current += 1;
+                        setUsername(val);
+                        setNeedsSignIn(false);
+                        setAvailabilityMessage('');
+                        availabilityMutation.reset();
+                      }}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      returnKeyType="next"
+                    />
+                    <InlineError type="validation" message="Username must be at least 3 characters." visible={username.length > 0 && username.trim().length < 3} />
+                    <GlassButton title={availabilityMutation.isPending ? 'Checking…' : 'Check availability'} variant="secondary" onPress={handleAvailabilityCheck} disabled={availabilityMutation.isPending || enrollmentPending} />
+                    {!!availabilityMessage && <Text accessibilityRole="text" style={styles.availabilityMessage}>{availabilityMessage}</Text>}
                   </View>
 
                   {/* Password field */}
@@ -189,11 +223,12 @@ export function RegisterPage({ navigation, route }: any) {
                     <GlassInput
                       placeholder="Password (min 15 chars)"
                       value={password}
+                      editable={!enrollmentPending}
                       onChangeText={(val) => {
                         setPassword(val);
                       }}
                       secureTextEntry
-                      autoFocus={isUsernameLocked}
+                      autoFocus={false}
                       returnKeyType="done"
                       onSubmitEditing={handleRegister}
                     />
@@ -214,9 +249,9 @@ export function RegisterPage({ navigation, route }: any) {
                     disabled={
                       !username.trim() ||
                       !password ||
-                      registerMutation.isPending
+                      registerMutation.isPending || enrollmentPending || needsSignIn
                     }
-                    loading={registerMutation.isPending}
+                    loading={registerMutation.isPending || enrollmentPending}
                     rightIcon={
                       <Ionicons
                         name="sparkles-outline"
@@ -225,6 +260,9 @@ export function RegisterPage({ navigation, route }: any) {
                       />
                     }
                   />
+                  {needsSignIn && <GlassButton title="Sign in to reconcile" variant="secondary" onPress={() => navigation.navigate('Login')} />}
+                  {enrollmentPending && !finishPending && <GlassButton title="Cancel enrollment" variant="secondary" onPress={cancelEnrollment} />}
+                  {finishPending && <Text accessibilityRole="text" style={styles.availabilityMessage}>Finishing securely. Keep this screen open; if the result is uncertain, sign in again to reconcile.</Text>}
 
                   <View style={styles.flexSpacer} />
 
@@ -238,6 +276,7 @@ export function RegisterPage({ navigation, route }: any) {
                     title="Back to sign in"
                     variant="secondary"
                     onPress={() => navigation.navigate("Login")}
+                    disabled={finishPending}
                   />
                 </View>
               </View>
@@ -348,6 +387,12 @@ const styles = StyleSheet.create({
 
   inputGroup: {
     marginBottom: Theme.spacing.xs,
+  },
+  availabilityMessage: {
+    color: 'rgba(255,255,255,0.78)',
+    fontSize: 13,
+    marginTop: 8,
+    textAlign: 'center',
   },
 
   // ── Locked username display ───────────────────────────────────────────────

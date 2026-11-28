@@ -71,7 +71,7 @@ client.interceptors.request.use(async (config) => {
   const path = config.url ?? '';
   if (config.public) {
     const approved = (config.method === 'post' && publicPostPaths.has(path)) ||
-      (config.method === 'get' && path === '/api/v2/auth/server-key');
+      (config.method === 'get' && (path === '/api/v2/auth/server-key' || path === '/api/v2/usernames/availability'));
     if (config.baseURL !== API_BASE_URL || !approved) {
       throw new Error('Public requests require an approved endpoint');
     }
@@ -80,7 +80,7 @@ client.interceptors.request.use(async (config) => {
     bindCancellation();
     return config;
   }
-  if (path.includes('/api/v1/auth/login') || path.includes('/api/v1/auth/register') || path.includes('/api/v1/auth/check-username')) { bindCancellation(); return config; }
+  if (path.includes('/api/v1/auth/login') || path.includes('/api/v1/auth/register')) { bindCancellation(); return config; }
   const status = useAuthStore.getState().sessionStatus;
   const allowed = (state: string) => state === 'authenticated' ||
     (state === 'setup' && setupPaths.has(path)) ||

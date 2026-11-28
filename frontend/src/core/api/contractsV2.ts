@@ -16,6 +16,7 @@ export const newPassword = z.string()
   .refine((v) => new TextEncoder().encode(v).length <= 512);
 
 export const newUsername = z.string().regex(/^[a-z0-9_]{3,30}$/);
+export const UsernameAvailabilityResponseSchema = z.object({ available: z.boolean() }).strict();
 
 export const ERROR_CODES = [
   'validation_failed', 'access_expired', 'session_invalid', 'forbidden', 'restricted', 'not_found',

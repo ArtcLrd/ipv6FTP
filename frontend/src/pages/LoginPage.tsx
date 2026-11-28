@@ -1,18 +1,22 @@
 import React, { useState, useRef, useCallback, useEffect } from "react";
-import { Alert } from 'react-native';
+import { Alert, BackHandler } from 'react-native';
 import { readRetainedProfile } from '../core/storage/secure';
 import { removeSignedOutProfile } from '../modules/auth/api';
-import { useLogin, useCheckUsername } from "../modules/auth/hooks";
+import { useLogin } from "../modules/auth/hooks";
 import { getApiErrorMessage } from "../core/api/appErrors";
 import { logger } from "../core/logger/logger";
 import { LoginPageView, LoginPageViewRef } from "./LoginPageView";
 import { useAuthStore } from '../modules/auth/store';
 
-export function LoginPage({ navigation }: any) {
+export function LoginPage({ navigation, route }: any) {
   const [step, setStep] = useState<"username" | "password">("username");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [hasRetainedProfile, setHasRetainedProfile] = useState(false);
+  const [finishPending, setFinishPending] = useState(false);
+  const [attemptPending, setAttemptPending] = useState(false);
+  const attempt = useRef(0);
+  const controller = useRef<AbortController | null>(null);
   useEffect(() => { void readRetainedProfile().then((profile) => setHasRetainedProfile(!!profile)).catch(() => setHasRetainedProfile(true)); }, []);
   const tryRemoveProfile = useCallback(async () => {
     try {
@@ -29,8 +33,6 @@ export function LoginPage({ navigation }: any) {
   }, []);
 
   const viewRef = useRef<LoginPageViewRef>(null);
-
-  const checkMutation = useCheckUsername();
   const loginMutation = useLogin();
 
   const handleContinue = useCallback(() => {
@@ -39,88 +41,91 @@ export function LoginPage({ navigation }: any) {
       viewRef.current?.triggerShake();
       return;
     }
-    checkMutation.mutate(trimmed, {
-      onSuccess: (result) => {
-        if (result.exists) {
-          viewRef.current?.transitionToPassword(() => {
-            setStep("password");
-          });
-        } else {
-          navigation.navigate("Register", { username: trimmed });
-        }
-      },
-      onError: (error) => {
-        logger.error("Username check failed", getApiErrorMessage(error, "Could not verify username."));
-        viewRef.current?.triggerShake();
-      },
-    });
-  }, [username, checkMutation, navigation]);
+    viewRef.current?.transitionToPassword(() => setStep("password"));
+  }, [username]);
 
   const handleLogin = useCallback(() => {
-    if (!password) {
+    if (!password || loginMutation.isPending || controller.current) {
       viewRef.current?.triggerShake();
       return;
     }
+    const attemptID = ++attempt.current;
+    const requestController = new AbortController();
+    controller.current = requestController;
+    setFinishPending(false);
+    setAttemptPending(true);
     loginMutation.mutate(
-      { username: username.trim(), password },
+      { username: username.trim(), password, signal: requestController.signal,
+        onFinishDispatched: () => { if (attempt.current === attemptID) setFinishPending(true); } },
       {
         onSuccess: () => {
+          if (attempt.current !== attemptID || requestController.signal.aborted) return;
+          controller.current = null;
+          setFinishPending(false);
+          setAttemptPending(false);
           if (useAuthStore.getState().sessionStatus !== 'authenticated') return;
-          if (typeof navigation.reset === "function") {
-            navigation.reset({ index: 0, routes: [{ name: "MainTabs" }] });
-          } else {
-            navigation.navigate("MainTabs");
-          }
+          if (typeof navigation.reset === "function") navigation.reset({ index: 0, routes: [{ name: "MainTabs" }] });
+          else navigation.navigate("MainTabs");
         },
         onError: (error) => {
-          logger.error("Login failed", getApiErrorMessage(error, "Wrong password."));
+          if (attempt.current !== attemptID) return;
+          setFinishPending(false);
+          setAttemptPending(false);
+          controller.current = null;
+          logger.debug("Sign in attempt failed");
           viewRef.current?.triggerShake();
         },
       }
     );
-  }, [password, loginMutation, username]);
+  }, [password, loginMutation, username, navigation]);
+
+  const cancelLogin = useCallback(() => {
+    if (finishPending) return;
+    attempt.current += 1;
+    controller.current?.abort();
+    controller.current = null;
+    setFinishPending(false);
+    setAttemptPending(false);
+    loginMutation.reset();
+    viewRef.current?.resetToUsername(() => { setStep('username'); setPassword(''); });
+  }, [finishPending, loginMutation]);
+
+  useEffect(() => {
+    if (!finishPending) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => true);
+    const beforeRemove = navigation.addListener?.('beforeRemove', (event: any) => event.preventDefault());
+    return () => { back.remove(); beforeRemove?.(); };
+  }, [finishPending, navigation]);
+
+  useEffect(() => () => controller.current?.abort(), []);
 
   const handleBackToUsername = useCallback(() => {
-    viewRef.current?.resetToUsername(() => {
-      setStep("username");
-      setPassword("");
-      loginMutation.reset();
-      checkMutation.reset();
-    });
-  }, [loginMutation, checkMutation]);
+    cancelLogin();
+  }, [cancelLogin]);
 
-  const handleRegister = useCallback(() => {
-    navigation.navigate("Register", { username: "" });
-  }, [navigation]);
-
-  const isPending = checkMutation.isPending || loginMutation.isPending;
-
-  const usernameError = checkMutation.isError
-    ? getApiErrorMessage(checkMutation.error, "Could not verify username.")
-    : null;
+  const handleRegister = useCallback(() => navigation.navigate("Register", { username: "" }), [navigation]);
+  const isPending = loginMutation.isPending || attemptPending;
+  const usernameError = !username.trim() ? null : null;
   const passwordError = loginMutation.isError
-    ? getApiErrorMessage(loginMutation.error, "Wrong password.")
+    ? getApiErrorMessage(loginMutation.error, "Sign in could not be completed. Check your credentials and connection.")
     : null;
 
   return (
     <LoginPageView
       ref={viewRef}
       username={username}
-      setUsername={(val) => {
-        setUsername(val);
-        checkMutation.reset();
-      }}
+      setUsername={setUsername}
       password={password}
-      setPassword={(val) => {
-        setPassword(val);
-        loginMutation.reset();
-      }}
+      setPassword={(val) => { setPassword(val); loginMutation.reset(); }}
       step={step}
       isPending={isPending}
+      finishPending={finishPending}
       usernameError={usernameError}
       passwordError={passwordError}
+      entryNotice={route?.params?.notice ?? null}
       onContinue={handleContinue}
       onLogin={handleLogin}
+      onCancelLogin={cancelLogin}
       onRegister={handleRegister}
       onBackToUsername={handleBackToUsername}
       onForgotPassword={() => navigation.navigate("Recovery")}

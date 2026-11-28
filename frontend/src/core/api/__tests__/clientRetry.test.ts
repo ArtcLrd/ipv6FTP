@@ -60,6 +60,21 @@ it.each(['restricted', 'pending_deletion', 'quota_gated'] as const)('blocks ordi
   expect(adapter).not.toHaveBeenCalled();
 });
 
+it('sends only the exact public username availability GET without credentials', async () => {
+  useAuthStore.getState().clearAuth();
+  const adapter = jest.fn(async (config: InternalAxiosRequestConfig) => {
+    expect(client.getUri(config)).toBe('https://example.test/api/v2/usernames/availability?username=alice');
+    expect(config.headers.has('Authorization')).toBe(false);
+    expect(config.auth).toBeUndefined();
+    return { data: { available: true }, status: 200, statusText: 'OK', headers: {}, config };
+  });
+  await client.get('/api/v2/usernames/availability', {
+    public: true, params: { username: 'alice' }, headers: { Authorization: 'Bearer old' }, adapter,
+  });
+  await expect(client.get('/api/v2/usernames/other', { public: true, adapter })).rejects.toThrow('approved endpoint');
+  expect(adapter).toHaveBeenCalledTimes(1);
+});
+
 it('sends approved public recovery requests while signed out and strips credentials', async () => {
   useAuthStore.getState().clearAuth();
   const adapter = jest.fn(async (config: InternalAxiosRequestConfig) => {

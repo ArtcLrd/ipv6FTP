@@ -47,11 +47,12 @@ sh scripts/test-integration-docker.sh
 
 The wrapper chooses a random project suffix. Leave the command running until the runner exits. It returns a nonzero status on failure and runs scoped Compose cleanup on exit, including its handled HUP/INT/TERM paths. On success, review the final selected/passed count and test output.
 
-The registry at `backend/testdata/integration-tiers.json` currently contains:
+The registry at `backend/testdata/integration-tiers.json` currently contains four registered tests:
 
 | Tier | Registered test |
 | --- | --- |
 | Critical | `internal/repository/accountsec`: `TestPostgresRegisteredEnrollment` |
+| High | `internal/repository/accountsec`: `TestPostgresUsernameAvailabilityAndRegistrationRace` |
 | High | `internal/repository/accountsec`: `TestPostgresAccountEventIsolationAndRollback` |
 | High | `internal/transport/http/handlers`: `TestPostgresEventStreamIsolationReplayAndExpiry` |
 

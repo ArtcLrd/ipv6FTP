@@ -10,7 +10,7 @@ During registered enrollment, retain the entry form and show its progress. Restr
 
 Settings offers **Remove profile from this device** with confirmation. Removal signs the user out and clears the profile's local keys and trusted peers. The app retains the existing unconfirmed server logout message if revocation cannot be confirmed and resumes interrupted removal at startup.
 
-Expo startup offers retry when connectivity or secure storage is temporarily unavailable. If the enrolled device key is missing or unusable, startup prompts for password sign-in and fresh enrollment. Registration displays errors and unlocks a prefilled username after a failed registration. Device acceptance remains pending.
+Expo startup offers retry when connectivity or secure storage is temporarily unavailable. If the enrolled device key is missing or unusable, startup prompts for password sign-in and fresh enrollment. Registration displays errors, keeps the username editable after a failed submit, and treats availability as non-reserving; a concurrent claim is reported from the authoritative submit. Pre-finish cancellation returns to sign-in with guidance that account creation may already have started. After finish dispatch, keep progress bounded and prevent ordinary navigation away; on uncertain completion, unlock with password sign-in guidance to reconcile. Device acceptance remains pending.
 
 On foreground return or network reconnection while active, refresh the registered profile through authenticated bootstrap. If the account type or snapshot version is unsupported, show the existing app-update screen and stop protected activity.
 
@@ -36,7 +36,7 @@ Implemented in source with mocked tests: the Recovery screen and reusable `Recov
 
 [Session V2](../docs/voice-architecture/session-management-proposed-v2.md) owns behavior; these are proposed UI requirements, not implemented screens. Login method/provider details remain a separate module.
 
-- First entry offers login/register and Skip/Cancel. Guest creation success and UUID display require committed backend authorization and successful protected credential storage.
+- U1 signed-out entry offers explicit registered **Sign in** and **Create an account** actions. Sign-in is username/password; Continue only advances the local form and must not probe usernames or auto-route to registration, including for historical usernames. Signup keeps the username editable and offers an optional, user-triggered availability check; communicate that the result is advisory and that registration submit is authoritative. Guest Skip/Cancel entry and guest creation are future U5 requirements, not part of U1. When U5 is implemented, guest success and UUID display require committed backend authorization and successful protected credential storage.
 - Restore returning credentials through validated bootstrap. Show storage unlock/retry, offline/retry, recovery, restricted and quota-gated states distinctly; never silently allocate another guest.
 - Guests cannot access Contacts or visible call history. Show remaining eligible service/reset information from the backend; deny only exhausted services while others remain usable.
 - When all enabled guest services are exhausted, login/register cannot be skipped into protected main-page activity. Preserve login, eligibility checks, local logout and immediate hangup. Fresh validated allowance restores guest continuation without identity replacement.

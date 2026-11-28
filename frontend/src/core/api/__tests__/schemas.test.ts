@@ -1,7 +1,6 @@
 import {
   UserSchema,
   AuthResponseSchema,
-  CheckUsernameResponseSchema,
   ContactSchema,
   ContactListSchema,
   PeerInfoSchema,
@@ -62,18 +61,6 @@ describe('Zod Schema Validations', () => {
       const result = AuthResponseSchema.safeParse(response);
       expect(result.success).toBe(true);
       expect(result.data?.access_token).toBe('access-token-xyz');
-    });
-  });
-
-  describe('CheckUsernameResponseSchema', () => {
-    it('should validate exists response', () => {
-      const response = {
-        exists: true,
-        username: 'alice',
-      };
-      const result = CheckUsernameResponseSchema.safeParse(response);
-      expect(result.success).toBe(true);
-      expect(result.data?.exists).toBe(true);
     });
   });
 
