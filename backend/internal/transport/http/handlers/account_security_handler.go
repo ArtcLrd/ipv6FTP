@@ -20,6 +20,7 @@ type AccountSecurityAPI interface {
 	CompleteRecovery(ctx context.Context, grant, newPassword string) ([]string, error)
 	IssueFreshAuth(ctx context.Context, principalID, password, operation string) (string, int, error)
 	RequireFreshAuth(ctx context.Context, principalID, grant, operation string) error
+	FreshAuthVersion(ctx context.Context, principalID, grant, operation string) (int, error)
 	ChangePassword(ctx context.Context, principalID, grant, newPassword string) error
 	RegenerateRecoveryCodes(ctx context.Context, principalID, grant string) ([]string, error)
 	AcknowledgeRecoveryCodes(ctx context.Context, principalID, code string) error

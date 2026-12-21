@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { usePreventRemove } from '@react-navigation/native';
+import { BackHandler, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { ScreenLayout } from '../components/ScreenLayout';
 import { GlassInput } from '../components/GlassInput';
 import { GlassButton } from '../components/GlassButton';
@@ -22,11 +23,68 @@ export function RecoveryPage({ navigation }: any) {
   const [confirm, setConfirm] = useState('');
   const mismatch = confirm.length > 0 && confirm !== password;
 
-  const finish = () => navigation.reset?.({ index: 0, routes: [{ name: 'Login' }] }) ?? navigation.navigate('Login');
+  useEffect(() => {
+    if (state.step !== 'prove') setCode('');
+    if (state.step !== 'reset' || state.uncertain === 'completion') {
+      setPassword('');
+      setConfirm('');
+    }
+  }, [state.step, state.uncertain]);
+
+  // Leaving while the reset is in flight would drop the only response that holds the new codes,
+  // and leaving the unsaved-code screen would lose them. Hold both until the user confirms.
+  const resetInFlight = state.pending && state.step === 'reset';
+  const unsavedCodes = state.step === 'codes' && !!state.codes;
+  const protectedFromLeaving = resetInFlight || unsavedCodes;
+  const [released, setReleased] = useState(false);
+  const guarded = protectedFromLeaving && !released;
+  // Supported guard: blocks every removal action (back, gesture, header, reset, replace, popToTop).
+  usePreventRemove(guarded, () => {});
+  useEffect(() => {
+    if (!guarded) return undefined;
+    // Also disable the swipe gesture and header back, and block hardware back.
+    navigation.setOptions?.({ gestureEnabled: false, headerBackVisible: false });
+    const back = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => {
+      back.remove();
+      navigation.setOptions?.({ gestureEnabled: true, headerBackVisible: true });
+    };
+  }, [guarded, navigation]);
+
+  // Release the guard first; leave only once it has been lifted so the intended exit is not blocked.
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => {
+    if (!leaving || guarded) return;
+    setLeaving(false);
+    if (navigation.reset) {
+      navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+      return;
+    }
+    navigation.navigate('Login');
+  }, [leaving, guarded, navigation]);
+  const finish = () => {
+    setReleased(true);
+    setLeaving(true);
+  };
+  const startOver = () => {
+    setCode('');
+    setPassword('');
+    setConfirm('');
+    setIdentifier('');
+    flow.restart();
+  };
 
   return (
     <ScreenLayout scrollable contentStyle={styles.content}>
-      {state.step === 'identify' && (
+      {state.uncertain === 'completion' ? (
+        <View>
+          <Text style={styles.title}>Check your sign-in</Text>
+          <Text style={styles.body} accessibilityRole="alert">
+            The result is uncertain and the password may have changed. If signing in with your new password fails, your old password may still work. You can restart recovery with another unused code; do not replay this recovery request.
+          </Text>
+          <GlassButton title="Go to sign in" onPress={finish} />
+        </View>
+      ) : state.step === 'identify' && (
         <View>
           <Text style={styles.title}>Recover your account</Text>
           <Text style={styles.body}>
@@ -44,9 +102,7 @@ export function RecoveryPage({ navigation }: any) {
             placeholder={state.method === 'email' ? 'Recovery email' : 'Username'}
           />
           <GlassButton title="Continue" loading={state.pending} disabled={!identifier.trim()} onPress={() => void flow.begin(identifier.trim())} />
-          <TouchableOpacity onPress={() => flow.setMethod(state.method === 'saved_code' ? 'email' : 'saved_code')}>
-            <Text style={styles.link}>{state.method === 'saved_code' ? 'Use my recovery email instead' : 'Use a saved recovery code instead'}</Text>
-          </TouchableOpacity>
+          {state.uncertain === 'proof' && <Text style={styles.error} accessibilityRole="alert">{state.error}</Text>}
         </View>
       )}
 
@@ -60,7 +116,7 @@ export function RecoveryPage({ navigation }: any) {
           </Text>
           <GlassInput label="Code" value={code} onChangeText={setCode} autoCapitalize="characters" autoCorrect={false} placeholder="Code" />
           <GlassButton title="Verify" loading={state.pending} disabled={code.trim().length < 8} onPress={() => void flow.prove(code.trim())} />
-          <TouchableOpacity onPress={flow.restart}><Text style={styles.link}>Start over</Text></TouchableOpacity>
+          <TouchableOpacity onPress={startOver}><Text style={styles.link}>Start over</Text></TouchableOpacity>
         </View>
       )}
 
@@ -76,17 +132,22 @@ export function RecoveryPage({ navigation }: any) {
             disabled={Array.from(password).length < 15 || password !== confirm}
             onPress={() => void flow.complete(password)}
           />
-          <TouchableOpacity onPress={flow.restart}><Text style={styles.link}>Start over</Text></TouchableOpacity>
+          {resetInFlight
+            ? <Text style={styles.body} accessibilityRole="alert">Resetting your password. Stay on this screen until your new recovery codes appear.</Text>
+            : <TouchableOpacity onPress={startOver}><Text style={styles.link}>Start over</Text></TouchableOpacity>}
         </View>
       )}
 
       {state.step === 'codes' && state.codes && (
-        <RecoveryCodesPanel codes={state.codes} confirmLabel="Go to sign in" onConfirmed={finish} />
+        <View>
+          <Text style={styles.body}>After saving these codes, sign in with your new password and finish enrolling this phone. During setup, use one code from this set; you do not need to generate another set.</Text>
+          <RecoveryCodesPanel codes={state.codes} confirmLabel="Go to sign in" onConfirmed={finish} />
+        </View>
       )}
 
-      {!!state.error && <Text style={styles.error} accessibilityRole="alert">{state.error}</Text>}
+      {!!state.error && !state.uncertain && <Text style={styles.error} accessibilityRole="alert">{state.error}</Text>}
 
-      {state.step !== 'codes' && (
+      {state.step !== 'codes' && state.uncertain !== 'completion' && !resetInFlight && (
         <TouchableOpacity onPress={() => navigation.goBack?.()}><Text style={styles.link}>Back to sign in</Text></TouchableOpacity>
       )}
     </ScreenLayout>

@@ -142,10 +142,10 @@ func (r *Repo) CommitEnrollment(ctx context.Context, c service.EnrollCommit) err
 			return err
 		}
 		var generation int64
-		var pending bool
+		var pending, activated bool
 		if err := tx.QueryRow(ctx, `
-			SELECT device_generation, deletion_deadline IS NOT NULL FROM iam.accounts WHERE principal_id = $1::uuid`, c.PrincipalID).
-			Scan(&generation, &pending); err != nil {
+			SELECT device_generation, deletion_deadline IS NOT NULL, activated_at IS NOT NULL FROM iam.accounts WHERE principal_id = $1::uuid`, c.PrincipalID).
+			Scan(&generation, &pending, &activated); err != nil {
 			return err
 		}
 		if pending {
@@ -162,8 +162,29 @@ func (r *Repo) CommitEnrollment(ctx context.Context, c service.EnrollCommit) err
 			Scan(&existingID, &existingOwner, &revokedAt)
 		switch {
 		case err == nil:
-			if existingOwner != c.PrincipalID || revokedAt != nil {
+			if existingOwner != c.PrincipalID {
 				return service.ErrDeviceKeyTaken
+			}
+			if revokedAt != nil {
+				// The specific code is limited to the recovery-reset contract. CompleteRecovery writes a
+				// per-device marker (recoveryDeviceMarker) in the same transaction that revokes the key, so
+				// the match is on this exact device row and needs no timestamp comparison. Ordinary
+				// credential changes, replaced phones and first-time setup carry no marker and get the
+				// generic conflict, as do accounts that have since been activated.
+				if activated {
+					return service.ErrDeviceKeyTaken
+				}
+				var recovered bool
+				if err := tx.QueryRow(ctx, `
+					SELECT EXISTS (SELECT 1 FROM iam.account_audit au
+					                WHERE au.principal_id = $1::uuid AND au.operation = $2)`,
+					c.PrincipalID, recoveryDeviceMarker(existingID)).Scan(&recovered); err != nil {
+					return err
+				}
+				if !recovered {
+					return service.ErrDeviceKeyTaken
+				}
+				return service.ErrDeviceKeyRevoked
 			}
 			if existingID != c.DeviceID {
 				return service.ErrEnrollRaced
@@ -312,4 +333,10 @@ func (r *Repo) Snapshot(ctx context.Context, principalID, sessionID, deviceID st
 		return d, service.ErrSessionNotActive
 	}
 	return d, nil
+}
+
+// recoveryDeviceMarker is the account_audit operation CompleteRecovery records for each phone key it
+// revokes. The operation column is free text, so no schema change is needed.
+func recoveryDeviceMarker(deviceID string) string {
+	return "recovery_device_revoked:" + deviceID
 }

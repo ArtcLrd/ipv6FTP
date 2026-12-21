@@ -28,6 +28,7 @@ import (
 var (
 	ErrChallengeUnusable = errors.New("enrollment challenge unusable")
 	ErrDeviceKeyTaken    = errors.New("device key belongs to another account or was revoked")
+	ErrDeviceKeyRevoked  = errors.New("device key was revoked for this account")
 	ErrEnrollRaced       = errors.New("account changed during enrollment")
 	ErrNotAcknowledged   = errors.New("recovery codes not acknowledged")
 	ErrSessionNotActive  = errors.New("session is not active")
@@ -371,6 +372,8 @@ func (s *AuthV2Service) EnrollFinish(ctx context.Context, challengeID, handshake
 	case err == nil:
 	case errors.Is(err, ErrEnrollRaced):
 		return contracts.EnrollFinishResponse{}, apiErr(contracts.CodeConflict, "Account changed during enrollment; start again")
+	case errors.Is(err, ErrDeviceKeyRevoked):
+		return contracts.EnrollFinishResponse{}, apiErr(contracts.CodeDeviceKeyRevoked, "This device identity was revoked; replace the saved device key")
 	case errors.Is(err, ErrDeviceKeyTaken):
 		return contracts.EnrollFinishResponse{}, apiErr(contracts.CodeConflict, "This device identity cannot be used with this account")
 	case errors.Is(err, ErrPendingDeletion):
@@ -419,11 +422,8 @@ func (s *AuthV2Service) Bootstrap(ctx context.Context, principalID, sessionID, d
 		digest := sha256.Sum256(d.DevicePublicKey)
 		snap.DeviceKeyFingerprint = hex.EncodeToString(digest[:])
 	}
-	switch {
-	case d.PendingDeletion:
-		snap.AccountState = "pending_deletion"
-	case d.Activated:
-		snap.AccountState = "active"
+	snap.AccountState = accountStateFor(d.PendingDeletion, d.Activated)
+	if snap.AccountState == "active" {
 		snap.Capabilities = []string{"direct_ipv6_call", "contacts"}
 	}
 	return snap, nil
@@ -467,4 +467,18 @@ func (s *AuthV2Service) Logout(ctx context.Context, principalID, sessionID strin
 		return nil
 	}
 	return lifecycleUnavailable()
+}
+
+// accountStateFor is the single source of account state for bootstrap and profile.
+// Activation (iam.accounts.activated_at) is the marker; the recovery acknowledgement
+// alone does not decide state, so ordinary code regeneration cannot move an active
+// account back to setup.
+func accountStateFor(pendingDeletion, activated bool) string {
+	switch {
+	case pendingDeletion:
+		return "pending_deletion"
+	case activated:
+		return "active"
+	}
+	return "recovery_setup"
 }

@@ -29,7 +29,7 @@ it('requires password and explicit confirmation before acknowledging the display
   const screen = render(<RecoveryCodesPage navigation={nav} />);
   fireEvent.changeText(screen.getByPlaceholderText('Password'), 'password');
   fireEvent.press(screen.getByText('Generate new codes'));
-  await screen.findByText(codes[0]);
+  await screen.findByText(new RegExp(codes[0]));
   expect(requestFreshAuth).toHaveBeenCalledWith('password', 'recovery_codes');
   expect(regenerateRecoveryCodes).toHaveBeenCalledWith('grant');
   expect(acknowledgeRecoveryCodes).not.toHaveBeenCalled();
@@ -54,7 +54,7 @@ it('warns before leaving an unconfirmed set and permits an identity change to pr
   const screen = render(<RecoveryCodesPage navigation={nav} />);
   fireEvent.changeText(screen.getByPlaceholderText('Password'), 'password');
   fireEvent.press(screen.getByText('Generate new codes'));
-  await screen.findByText(codes[0]);
+  await screen.findByText(new RegExp(codes[0]));
   const listener = nav.addListener.mock.calls[0][1] as (event: any) => void;
   const event = { preventDefault: jest.fn(), data: { action: {} } };
   listener(event);
@@ -74,5 +74,5 @@ it('does not show codes from an earlier identity', async () => {
   await waitFor(() => expect(resolve).toBeDefined());
   advanceIdentityGeneration();
   resolve(codes);
-  await waitFor(() => expect(screen.queryByText(codes[0])).toBeNull());
+  await waitFor(() => expect(screen.queryByText(new RegExp(codes[0]))).toBeNull());
 });

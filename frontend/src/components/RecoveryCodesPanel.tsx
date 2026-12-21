@@ -22,14 +22,17 @@ export function RecoveryCodesPanel({ codes, onConfirmed, confirmLabel = 'Continu
     <View>
       <Text style={styles.title}>Save your recovery codes</Text>
       <Text style={styles.body}>
-        Each code works once and lets you regain access if you forget your password. They are shown only now.
-        Write them down or keep them in a password manager. Do not share or screenshot them.
+        Save the whole set shown below. Each code can recover your account if you forget your password, and the set is shown only now. Write them down or keep them in a password manager. Do not share or screenshot them.
       </Text>
-      <View style={styles.grid} accessibilityLabel="Recovery codes">
-        {codes.map((code) => (
-          <Text key={code} style={styles.code} selectable>{code}</Text>
-        ))}
-      </View>
+      <Text
+        style={styles.codeBlock}
+        selectable
+        accessible
+        accessibilityRole="text"
+        accessibilityLabel="Recovery codes, one per line"
+      >
+        {codes.join('\n')}
+      </Text>
       <TouchableOpacity
         style={styles.row}
         accessibilityRole="checkbox"
@@ -47,8 +50,7 @@ export function RecoveryCodesPanel({ codes, onConfirmed, confirmLabel = 'Continu
 const styles = StyleSheet.create({
   title: { color: Theme.colors.textPrimary, fontSize: 20, fontWeight: '700', marginBottom: 8 },
   body: { color: Theme.colors.textSecondary, fontSize: 14, lineHeight: 20, marginBottom: 16 },
-  grid: { backgroundColor: Theme.colors.surface, borderRadius: 12, padding: 16, marginBottom: 16, gap: 6 },
-  code: { color: Theme.colors.textPrimary, fontFamily: 'monospace', fontSize: 14, letterSpacing: 1 },
+  codeBlock: { backgroundColor: Theme.colors.surface, borderRadius: 12, padding: 16, marginBottom: 16, color: Theme.colors.textPrimary, fontFamily: 'monospace', fontSize: 14, letterSpacing: 1, lineHeight: 24, width: '100%' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 16 },
   rowText: { color: Theme.colors.textPrimary, fontSize: 14, flexShrink: 1 },
 });

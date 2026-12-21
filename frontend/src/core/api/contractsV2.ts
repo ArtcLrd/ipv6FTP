@@ -74,6 +74,26 @@ export const FreshAuthResponseSchema = z.object({
 }).strict();
 export const EmailChallengeResponseSchema = z.object({ challenge_id: uuid }).strict();
 
+const timestamp = z.string().datetime({ offset: true });
+export const ProfileResponseSchema = z.object({
+  // Historical names predate the new-username grammar.
+  username: z.string().min(1).max(64),
+  revision: z.number().int().positive(),
+  account_state: z.enum(['active', 'recovery_setup', 'pending_deletion']),
+  recovery_acknowledged: z.boolean(),
+  next_username_change_at: timestamp.nullable(),
+}).strict();
+export const SessionsResponseSchema = z.object({
+  sessions: z.array(z.object({
+    session_id: uuid,
+    device_id: uuid,
+    issued_at: timestamp,
+    expires_at: timestamp,
+    current: z.boolean(),
+    revoked_at: timestamp.nullable(),
+  }).strict()).max(50),
+}).strict();
+
 export const ACCOUNT_STATES = ['setup_pending', 'recovery_setup', 'active', 'restricted', 'pending_deletion'] as const;
 
 const byteString = (min: number, max: number) =>
@@ -187,6 +207,8 @@ export const CONTRACTS_V2 = {
   EmptyRequest: EmptyRequestSchema,
   RecoveryAckRequest: RecoveryAckRequestSchema,
   BootstrapSnapshot: BootstrapSnapshotSchema,
+  ProfileResponse: ProfileResponseSchema,
+  SessionsResponse: SessionsResponseSchema,
   RecoveryBeginResponse: RecoveryBeginResponseSchema,
   RecoveryProveResponse: RecoveryProveResponseSchema,
   RecoveryCompleteResponse: RecoveryCompleteResponseSchema,

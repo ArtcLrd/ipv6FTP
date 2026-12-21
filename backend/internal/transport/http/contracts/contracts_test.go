@@ -41,6 +41,10 @@ func newByName(name string) any {
 		return &RecoveryAckRequest{}
 	case "BootstrapSnapshot":
 		return &BootstrapSnapshot{}
+	case "ProfileResponse":
+		return &ProfileResponse{}
+	case "SessionsResponse":
+		return &SessionsResponse{}
 	case "RecoveryBeginResponse":
 		return &RecoveryBeginResponse{}
 	case "RecoveryProveResponse":

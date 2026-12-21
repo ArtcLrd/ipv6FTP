@@ -136,12 +136,16 @@ export function normalizeError(error: unknown): AppError {
       );
     }
 
-    // Handle resource conflicts (e.g. adding contact that already exists)
+    // This one exact enrollment conflict is definitive proof that its key was revoked.
+    // Keep all other 409 codes generic so callers cannot infer or retry on them.
     if (status === 409) {
+      const code = body && typeof body === 'object' && body.code === 'device_key_revoked'
+        ? 'device_key_revoked'
+        : 'CONFLICT';
       return new AppError(
-        extractedMessage || ERROR_COPY.CONFLICT_ERROR,
+        code === 'CONFLICT' ? extractedMessage || ERROR_COPY.CONFLICT_ERROR : 'This device key was revoked.',
         'validation',
-        'CONFLICT',
+        code,
         error
       );
     }

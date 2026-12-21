@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { clearConfirmedRename } from '../account/confirmedRename';
 
 export interface User {
   id: string;
@@ -43,7 +44,7 @@ interface AuthState {
   setLoading: (loading: boolean) => void;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   stateDeadline: null,
   setStateDeadline: (stateDeadline) => set({ stateDeadline }),
@@ -64,6 +65,6 @@ export const useAuthStore = create<AuthState>((set) => ({
       isLoading: false,
     });
   },
-  clearAuth: () => set({ sessionStatus: 'signed_out', user: null, stateDeadline: null, identityMode: 'anonymous', hasIdentity: false, isAuthenticated: false, isLoading: false }),
+  clearAuth: () => { clearConfirmedRename(); set({ sessionStatus: 'signed_out', user: null, stateDeadline: null, identityMode: 'anonymous', hasIdentity: false, isAuthenticated: false, isLoading: false }); },
   setLoading: (isLoading) => set({ isLoading }),
 }));

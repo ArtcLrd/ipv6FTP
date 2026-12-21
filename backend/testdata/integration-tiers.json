@@ -9,9 +9,33 @@
     },
     {
       "package": "internal/repository/accountsec",
+      "name": "TestPostgresAccountRecoveryAtomicity",
+      "tier": "High",
+      "reason": "Verifies saved-code grant rollback and atomic recovery completion, including concurrent grant use."
+    },
+    {
+      "package": "internal/repository/accountsec",
       "name": "TestPostgresUsernameAvailabilityAndRegistrationRace",
       "tier": "High",
       "reason": "Checks advisory username availability and authoritative registration/claim conflict handling."
+    },
+    {
+      "package": "internal/repository/accountsec",
+      "name": "TestPostgresProfileAndSessionLifecycle",
+      "tier": "High",
+      "reason": "Verifies rename reservation, cooldown, concurrent claim, in-transaction authorization and logout-all revocation."
+    },
+    {
+      "package": "internal/repository/accountsec",
+      "name": "TestPostgresLogoutAllRechecksCallerUnderAccountLock",
+      "tier": "High",
+      "reason": "Verifies a stale caller cannot revoke a replacement session during logout-all."
+    },
+    {
+      "package": "internal/repository/accountsec",
+      "name": "TestPostgresRecoveryCompletionUsesTimeAfterAccountLock",
+      "tier": "High",
+      "reason": "Verifies recovery completion expiry and ordering after the account lock, the read-only grant preflight and recovery-only revoked-key code."
     },
     {
       "package": "internal/repository/accountsec",

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -40,6 +41,11 @@ type fakeSecRepo struct {
 	now           func() time.Time
 	beforeApply   func()
 	beforeReplace func()
+	grantErr      error
+	completeErr   error
+
+	preflightCalls int
+	completeCalls  int
 }
 
 func newFakeRepo(now func() time.Time) *fakeSecRepo {
@@ -111,6 +117,70 @@ func (f *fakeSecRepo) ConsumeRecoveryVerifier(_ context.Context, pid, v string) 
 }
 func (f *fakeSecRepo) CreateRecoveryGrant(_ context.Context, pid string, ver int, _, hash string, exp time.Time) error {
 	f.grants[hash] = &fakeGrant{pid: pid, version: ver, expires: exp}
+	return nil
+}
+func (f *fakeSecRepo) CreateRecoveryGrantWithVerifier(_ context.Context, pid string, version int, verifier, hash string, exp time.Time) error {
+	if f.grantErr != nil {
+		return f.grantErr
+	}
+	if f.accts[pid].version != version || f.consumed[pid+verifier] {
+		return ErrGrantUnusable
+	}
+	active := false
+	for _, code := range f.sets[pid] {
+		if code == verifier {
+			active = true
+			break
+		}
+	}
+	if !active {
+		return ErrGrantUnusable
+	}
+	f.consumed[pid+verifier] = true
+	f.grants[hash] = &fakeGrant{pid: pid, version: version, expires: exp}
+	return nil
+}
+func (f *fakeSecRepo) PreflightRecoveryGrant(_ context.Context, hash string, now time.Time) error {
+	f.preflightCalls++
+	g, ok := f.grants[hash]
+	if !ok || g.used || !now.Before(g.expires) {
+		return ErrGrantUnusable
+	}
+	if f.accts[g.pid].version != g.version {
+		return ErrStaleCredential
+	}
+	return nil
+}
+func (f *fakeSecRepo) CompleteRecovery(_ context.Context, hash string, newHash string, verifiers []string) error {
+	f.completeCalls++
+	now := f.now()
+	g, ok := f.grants[hash]
+	if !ok || g.used || !now.Before(g.expires) {
+		return ErrGrantUnusable
+	}
+	if f.completeErr != nil {
+		err := f.completeErr
+		f.completeErr = nil
+		return err
+	}
+	a := f.accts[g.pid]
+	if a.version != g.version {
+		return ErrStaleCredential
+	}
+	g.used = true
+	a.hash, a.version = newHash, a.version+1
+	a.sessionsRevoked++
+	a.devicesRevoked++
+	a.acked = false
+	f.sets[g.pid] = verifiers
+	for _, verifier := range verifiers {
+		delete(f.consumed, g.pid+verifier)
+	}
+	for _, other := range f.grants {
+		if other.pid == g.pid {
+			other.used = true
+		}
+	}
 	return nil
 }
 func (f *fakeSecRepo) ConsumeRecoveryGrant(_ context.Context, hash string, now time.Time) (string, int, error) {
@@ -356,6 +426,107 @@ func TestSavedCodeRecoveryEndToEnd(t *testing.T) {
 	}
 }
 
+func TestRecoveryIdentifierDoesNotExposePrincipalClaims(t *testing.T) {
+	e := newEnv(t)
+	rid, err := e.svc.BeginRecovery(context.Background(), "saved_code", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Split(rid, ".")[0]
+	decoded, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		t.Fatalf("recovery ID is not a readable signed payload: %v", err)
+	}
+	if strings.Contains(string(decoded), `"p":"p1"`) {
+		t.Fatalf("recovery ID exposes principal claim: %s", decoded)
+	}
+}
+
+func TestRecoveryProofStorageFailureDoesNotSpendCode(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	codes, err := e.svc.issueRecoveryCodes(ctx, "p1", e.repo.accts["p1"].version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rid, err := e.svc.BeginRecovery(ctx, "saved_code", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.repo.grantErr = errors.New("grant insert failed")
+	if _, err := e.svc.ProveRecovery(ctx, rid, codes[0]); errCode(err) != "unavailable" {
+		t.Fatalf("proof storage failure should be retryable: %v", err)
+	}
+	raw, err := accountpolicy.ParseRecoveryCode(codes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.repo.consumed["p1"+accountpolicy.RecoveryVerifier(testPepper, raw)] {
+		t.Fatal("failed proof spent the recovery code")
+	}
+}
+
+func TestRecoveryCompletionStorageFailureDoesNotSpendGrantOrPartiallyReset(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	codes, err := e.svc.issueRecoveryCodes(ctx, "p1", e.repo.accts["p1"].version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rid, err := e.svc.BeginRecovery(ctx, "saved_code", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := e.svc.ProveRecovery(ctx, rid, codes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.repo.completeErr = errors.New("transaction failed")
+	if _, err := e.svc.CompleteRecovery(ctx, grant, newPW); errCode(err) != "unavailable" {
+		t.Fatalf("completion storage failure should be unavailable: %v", err)
+	}
+	afterFailure := e.repo.accts["p1"]
+	if !checkPasswordCredential(afterFailure.hash, goodPW) || afterFailure.version != 1 || afterFailure.sessionsRevoked != 0 || afterFailure.devicesRevoked != 0 {
+		t.Fatalf("failed reset partially changed account state: %+v", afterFailure)
+	}
+	if _, err := e.svc.CompleteRecovery(ctx, grant, newPW); err != nil {
+		t.Fatalf("grant was not retryable after transaction rollback: %v", err)
+	}
+}
+
+func TestRecoveryIdentifiersHaveSameLengthForKnownAndUnknownTargets(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	// Production principal IDs are canonical UUIDs; keep the fake lookup shape
+	// equivalent so this test measures recovery-claim length rather than a
+	// shorter test-only principal string.
+	principalID := "00000000-0000-4000-8000-000000000001"
+	account := e.repo.accts["p1"]
+	delete(e.repo.accts, "p1")
+	e.repo.accts[principalID] = account
+	account.email = "alice@example.com"
+	for _, method := range []string{"saved_code", "email"} {
+		t.Run(method, func(t *testing.T) {
+			knownTarget := "alice"
+			unknownTarget := "nobody_here"
+			if method == "email" {
+				knownTarget, unknownTarget = "alice@example.com", "stranger@example.com"
+			}
+			known, err := e.svc.BeginRecovery(ctx, method, knownTarget)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unknown, err := e.svc.BeginRecovery(ctx, method, unknownTarget)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(known) != len(unknown) {
+				t.Fatalf("%s recovery ID lengths reveal target existence: known=%d unknown=%d", method, len(known), len(unknown))
+			}
+		})
+	}
+}
+
 func TestRecoveryDoesNotRevealAccountExistence(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -584,5 +755,27 @@ func TestFreshAuthGrantDiesWithCredentialChange(t *testing.T) {
 	}
 	if e.svc.RequireFreshAuth(ctx, "p1", grant, "recovery_codes") == nil {
 		t.Fatal("grant survived a password change")
+	}
+}
+
+func TestCompleteRecoveryPreflightsGrantBeforeHashingOrWriting(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	if _, err := e.svc.CompleteRecovery(ctx, "no-such-grant", newPW); errCode(err) != "forbidden" {
+		t.Fatalf("unknown grant: %v", err)
+	}
+	if e.repo.completeCalls != 0 {
+		t.Fatal("unknown grant reached the write path")
+	}
+	codes, _ := e.svc.issueRecoveryCodes(ctx, "p1", e.repo.accts["p1"].version)
+	rid, _ := e.svc.BeginRecovery(ctx, "saved_code", "alice")
+	grant, _ := e.svc.ProveRecovery(ctx, rid, codes[0])
+	e.repo.grants[hashOpaqueToken(grant)].used = true
+	e.repo.preflightCalls, e.repo.completeCalls = 0, 0
+	if _, err := e.svc.CompleteRecovery(ctx, grant, newPW); errCode(err) != "forbidden" {
+		t.Fatalf("used grant: %v", err)
+	}
+	if e.repo.preflightCalls != 1 || e.repo.completeCalls != 0 {
+		t.Fatalf("preflight=%d complete=%d", e.repo.preflightCalls, e.repo.completeCalls)
 	}
 }

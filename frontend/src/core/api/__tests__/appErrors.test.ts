@@ -226,29 +226,26 @@ describe('AppError normalization', () => {
     isAxiosErrorSpy.mockRestore();
   });
 
-  it('should handle 409 conflict error', () => {
-    const mockAxiosError = {
-      isAxiosError: true,
-      response: {
-        status: 409,
-        data: {},
-        statusText: 'Conflict',
-        headers: {},
-        config: {},
-      },
-      message: 'Request failed with status code 409',
-      name: 'AxiosError',
-      config: {},
-    };
+  it('preserves only the exact revoked-device-key code on HTTP 409', () => {
+    const exact = new axios.AxiosError('Conflict', undefined, undefined, undefined, {
+      status: 409, statusText: 'Conflict', headers: {}, config: {} as any,
+      data: { error: { code: 'device_key_revoked', message: 'Key revoked' } },
+    });
+    const generic = new axios.AxiosError('Conflict', undefined, undefined, undefined, {
+      status: 409, statusText: 'Conflict', headers: {}, config: {} as any,
+      data: { error: { code: 'other_conflict', message: 'Conflict' } },
+    });
+    expect(normalizeError(exact).code).toBe('device_key_revoked');
+    expect(normalizeError(exact).category).toBe('validation');
+    expect(normalizeError(generic).code).toBe('CONFLICT');
+  });
 
-    const isAxiosErrorSpy = jest.spyOn(axios, 'isAxiosError').mockReturnValue(true);
-
-    const normalized = normalizeError(mockAxiosError);
-    expect(normalized.category).toBe('validation');
-    expect(normalized.code).toBe('CONFLICT');
-    expect(normalized.message).toBe(ERROR_COPY.CONFLICT_ERROR);
-
-    isAxiosErrorSpy.mockRestore();
+  it('does not treat the revoked-device-key code as definitive at other statuses', () => {
+    const error = new axios.AxiosError('Unavailable', undefined, undefined, undefined, {
+      status: 503, statusText: 'Unavailable', headers: {}, config: {} as any,
+      data: { error: { code: 'device_key_revoked' } },
+    });
+    expect(normalizeError(error).code).toBe('INTERNAL_SERVER_ERROR');
   });
 
   it('should handle 5xx server errors without detail', () => {

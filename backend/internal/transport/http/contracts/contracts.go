@@ -29,6 +29,7 @@ const (
 	CodeRestricted        = "restricted"
 	CodeNotFound          = "not_found"
 	CodeConflict          = "conflict"
+	CodeDeviceKeyRevoked  = "device_key_revoked"
 	CodeOperationConflict = "operation_conflict"
 	CodePendingOperation  = "pending_operation"
 	CodeQuotaExhausted    = "quota_exhausted"
@@ -45,6 +46,7 @@ var errorStatus = map[string]int{
 	CodeRestricted:        http.StatusForbidden,
 	CodeNotFound:          http.StatusNotFound,
 	CodeConflict:          http.StatusConflict,
+	CodeDeviceKeyRevoked:  http.StatusConflict,
 	CodeOperationConflict: http.StatusConflict,
 	CodePendingOperation:  http.StatusConflict,
 	CodeQuotaExhausted:    http.StatusTooManyRequests,
@@ -482,4 +484,33 @@ type SessionItem struct {
 
 type SessionsResponse struct {
 	Sessions []SessionItem `json:"sessions"`
+}
+
+func validTime(v string) bool {
+	_, err := time.Parse(time.RFC3339, v)
+	return err == nil
+}
+
+// Validate mirrors the client schema so the shared fixtures bind both sides.
+func (r *ProfileResponse) Validate() error {
+	state := r.AccountState == "active" || r.AccountState == "recovery_setup" || r.AccountState == "pending_deletion"
+	if r.Username == "" || len(r.Username) > 64 || r.Revision < 1 || !state ||
+		(r.NextUsernameChangeAt != nil && !validTime(*r.NextUsernameChangeAt)) {
+		return invalid("profile")
+	}
+	return nil
+}
+
+// Validate mirrors the client schema so the shared fixtures bind both sides.
+func (r *SessionsResponse) Validate() error {
+	if r.Sessions == nil || len(r.Sessions) > 50 {
+		return invalid("sessions")
+	}
+	for _, s := range r.Sessions {
+		if !uuidPattern.MatchString(s.SessionID) || !uuidPattern.MatchString(s.DeviceID) || !validTime(s.IssuedAt) ||
+			!validTime(s.ExpiresAt) || (s.RevokedAt != nil && !validTime(*s.RevokedAt)) {
+			return invalid("sessions")
+		}
+	}
+	return nil
 }

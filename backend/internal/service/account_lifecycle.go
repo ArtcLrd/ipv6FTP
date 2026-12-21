@@ -23,6 +23,7 @@ type AccountProfile struct {
 	Username          string
 	Revision          int64
 	RecoveryAcked     bool
+	Activated         bool // iam.accounts.activated_at, the same marker bootstrap uses
 	UsernameChangedAt *time.Time
 	DeletionDeadline  *time.Time
 }
@@ -43,9 +44,11 @@ type AccountLifecycleRepo interface {
 	// UsernameAvailable is false for current, former (any owner) and retired names.
 	UsernameAvailable(ctx context.Context, canonical string) (bool, error)
 	// ChangeUsername reserves the old name to the owner, applies the new one and stamps the
-	// change time. It returns accountpolicy.ErrUsernameCooldown, ErrUsernameTaken,
-	// ErrUsernameUnchanged or ErrPendingDeletion without modifying anything.
-	ChangeUsername(ctx context.Context, principalID, newCanonical string, now time.Time) error
+	// change time. Under the same account lock it requires the calling session to still be
+	// live and the credential version to match the fresh-auth grant. It returns
+	// accountpolicy.ErrUsernameCooldown, ErrUsernameTaken, ErrUsernameUnchanged,
+	// ErrPendingDeletion, ErrStaleCredential or ErrSessionNotActive without modifying anything.
+	ChangeUsername(ctx context.Context, principalID, sessionID, newCanonical string, credentialVersion int, now time.Time) error
 	// RequestDeletion is idempotent: a second call returns the original deadline. It revokes every session.
 	RequestDeletion(ctx context.Context, principalID string, now time.Time) (time.Time, error)
 	// CancelDeletion returns ErrNotPendingDeletion or ErrDeletionExpired when it cannot win.
@@ -56,12 +59,18 @@ type AccountLifecycleRepo interface {
 	ListSessions(ctx context.Context, principalID string, limit int) ([]SessionInfo, error)
 	// RevokeSession reports false when the session does not exist or belongs to someone else.
 	RevokeSession(ctx context.Context, principalID, sessionID string) (bool, error)
-	RevokeAllSessions(ctx context.Context, principalID string) error
+	// RevokeAllSessions revokes every session of the principal. Under the account lock it first
+	// rechecks that the calling session is unrevoked, unexpired and belongs to the principal; if not it
+	// returns ErrSessionNotActive and revokes nothing, so stale authorization cannot sweep away a
+	// replacement session created by a newer sign-in.
+	RevokeAllSessions(ctx context.Context, principalID, callerSessionID string) error
 }
 
 // FreshAuthChecker is satisfied by AccountSecurityService.
 type FreshAuthChecker interface {
 	RequireFreshAuth(ctx context.Context, principalID, grant, operation string) error
+	// FreshAuthVersion also returns the credential version the grant was issued against.
+	FreshAuthVersion(ctx context.Context, principalID, grant, operation string) (int, error)
 }
 
 type AccountLifecycleService struct {
@@ -93,13 +102,7 @@ func lifecycleUnavailable() error {
 }
 
 func accountState(p AccountProfile) string {
-	if p.DeletionDeadline != nil {
-		return "pending_deletion"
-	}
-	if !p.RecoveryAcked {
-		return "recovery_setup"
-	}
-	return "active"
+	return accountStateFor(p.DeletionDeadline != nil, p.Activated)
 }
 
 func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -135,15 +138,16 @@ func (s *AccountLifecycleService) UsernameAvailable(ctx context.Context, usernam
 	return ok, nil
 }
 
-func (s *AccountLifecycleService) ChangeUsername(ctx context.Context, principalID, grant, username string) error {
+func (s *AccountLifecycleService) ChangeUsername(ctx context.Context, principalID, sessionID, grant, username string) error {
 	canon, err := accountpolicy.ValidateNewUsername(username)
 	if err != nil {
 		return apiErr(contracts.CodeValidationFailed, "Invalid username")
 	}
-	if err := s.fresh.RequireFreshAuth(ctx, principalID, grant, "username_change"); err != nil {
+	version, err := s.fresh.FreshAuthVersion(ctx, principalID, grant, "username_change")
+	if err != nil {
 		return err
 	}
-	err = s.repo.ChangeUsername(ctx, principalID, canon, s.now())
+	err = s.repo.ChangeUsername(ctx, principalID, sessionID, canon, version, s.now())
 	switch {
 	case err == nil:
 		return nil
@@ -155,7 +159,9 @@ func (s *AccountLifecycleService) ChangeUsername(ctx context.Context, principalI
 		return apiErr(contracts.CodeValidationFailed, "That is already your username")
 	case errors.Is(err, ErrPendingDeletion):
 		return apiErr(contracts.CodeForbidden, "Account is pending deletion")
-	case errors.Is(err, ErrAccountNotFound):
+	case errors.Is(err, ErrStaleCredential):
+		return apiErr(contracts.CodeForbidden, "Fresh authentication required")
+	case errors.Is(err, ErrAccountNotFound), errors.Is(err, ErrSessionNotActive):
 		return apiErr(contracts.CodeSessionInvalid, "Sign in required")
 	}
 	return lifecycleUnavailable()
@@ -266,8 +272,11 @@ func (s *AccountLifecycleService) RevokeSession(ctx context.Context, principalID
 	return nil
 }
 
-func (s *AccountLifecycleService) RevokeAllSessions(ctx context.Context, principalID string) error {
-	if err := s.repo.RevokeAllSessions(ctx, principalID); err != nil {
+func (s *AccountLifecycleService) RevokeAllSessions(ctx context.Context, principalID, callerSessionID string) error {
+	if err := s.repo.RevokeAllSessions(ctx, principalID, callerSessionID); err != nil {
+		if errors.Is(err, ErrSessionNotActive) || errors.Is(err, ErrAccountNotFound) {
+			return apiErr(contracts.CodeSessionInvalid, "Sign in required")
+		}
 		return lifecycleUnavailable()
 	}
 	return nil

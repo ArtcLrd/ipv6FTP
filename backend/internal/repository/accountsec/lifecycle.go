@@ -36,11 +36,11 @@ func lockUsernames(ctx context.Context, tx pgx.Tx, canonicals ...string) error {
 func (r *Repo) GetProfile(ctx context.Context, principalID string) (service.AccountProfile, error) {
 	var p service.AccountProfile
 	err := r.pool.QueryRow(ctx, `
-		SELECT a.username, a.profile_revision, a.recovery_ack_at IS NOT NULL, a.username_changed_at, a.deletion_deadline
+		SELECT a.username, a.profile_revision, a.recovery_ack_at IS NOT NULL, a.activated_at IS NOT NULL, a.username_changed_at, a.deletion_deadline
 		  FROM iam.accounts a
 		  JOIN iam.principals pr ON pr.id = a.principal_id
 		 WHERE a.principal_id = $1::uuid AND pr.disabled_at IS NULL`, principalID).
-		Scan(&p.Username, &p.Revision, &p.RecoveryAcked, &p.UsernameChangedAt, &p.DeletionDeadline)
+		Scan(&p.Username, &p.Revision, &p.RecoveryAcked, &p.Activated, &p.UsernameChangedAt, &p.DeletionDeadline)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, service.ErrAccountNotFound
 	}
@@ -55,10 +55,26 @@ func (r *Repo) UsernameAvailable(ctx context.Context, canonical string) (bool, e
 	return !taken, err
 }
 
-func (r *Repo) ChangeUsername(ctx context.Context, principalID, newCanonical string, now time.Time) error {
+func (r *Repo) ChangeUsername(ctx context.Context, principalID, sessionID, newCanonical string, credentialVersion int, now time.Time) error {
 	return r.withTx(ctx, func(tx pgx.Tx) error {
-		if _, err := lockAccount(ctx, tx, principalID); err != nil {
+		version, err := lockAccount(ctx, tx, principalID)
+		if err != nil {
 			return err
+		}
+		// The middleware and grant checks ran outside this transaction; a password
+		// reset or replacement phone may have committed since.
+		if version != credentialVersion {
+			return service.ErrStaleCredential
+		}
+		var live bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM iam.auth_sessions s JOIN iam.devices d ON d.id = s.device_id
+			                WHERE s.id = $1::uuid AND d.principal_id = $2::uuid
+			                  AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp() AND d.revoked_at IS NULL)`, sessionID, principalID).Scan(&live); err != nil {
+			return err
+		}
+		if !live {
+			return service.ErrSessionNotActive
 		}
 		var oldName string
 		var changedAt, deadline *time.Time
@@ -108,7 +124,7 @@ func (r *Repo) ChangeUsername(ctx context.Context, principalID, newCanonical str
 			}
 			return err
 		}
-		_, err := tx.Exec(ctx, `SELECT iam.record_account_operation($1::uuid, 'username_changed', NULL), iam.append_account_event($1::uuid, 'username_changed', '{}'::jsonb)`, principalID)
+		_, err = tx.Exec(ctx, `SELECT iam.record_account_operation($1::uuid, 'username_changed', NULL), iam.append_account_event($1::uuid, 'username_changed', '{}'::jsonb)`, principalID)
 		return err
 	})
 }
@@ -236,10 +252,22 @@ func (r *Repo) RevokeSession(ctx context.Context, principalID, sessionID string)
 	return owned, err
 }
 
-func (r *Repo) RevokeAllSessions(ctx context.Context, principalID string) error {
+func (r *Repo) RevokeAllSessions(ctx context.Context, principalID, callerSessionID string) error {
 	return r.withTx(ctx, func(tx pgx.Tx) error {
 		if _, err := lockAccount(ctx, tx, principalID); err != nil {
 			return err
+		}
+		// The middleware authorised the caller before this lock; a newer sign-in may have revoked
+		// that session and created a replacement. Only a still-live caller may revoke everything.
+		var live bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM iam.auth_sessions s JOIN iam.devices d ON d.id = s.device_id
+			                WHERE s.id = $1::uuid AND d.principal_id = $2::uuid
+			                  AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp() AND d.revoked_at IS NULL)`, callerSessionID, principalID).Scan(&live); err != nil {
+			return err
+		}
+		if !live {
+			return service.ErrSessionNotActive
 		}
 		var changed bool
 		if err := tx.QueryRow(ctx, `WITH revoked AS (UPDATE iam.auth_sessions s SET revoked_at=NOW() FROM iam.devices d WHERE d.id=s.device_id AND d.principal_id=$1::uuid AND s.revoked_at IS NULL RETURNING s.id) SELECT EXISTS(SELECT 1 FROM revoked)`, principalID).Scan(&changed); err != nil {

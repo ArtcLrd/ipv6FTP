@@ -541,6 +541,44 @@ it('does not remove a profile if sign-in begins while its record is being read',
   expect(storage.clearTokens).not.toHaveBeenCalled();
 });
 
+it('requires explicit scoped profile removal before re-enrolling after a generic conflict', async () => {
+  const username = 'renamed';
+  const scope = `principal:${enrolledID}`;
+  const profile = { principalId: enrolledID, scope, username };
+  useAuthStore.getState().clearAuth();
+  const conflict = new axios.AxiosError('This device identity cannot be used with this account', undefined, undefined, undefined, {
+    status: 409, statusText: 'Conflict', headers: {}, config: {} as any,
+    data: { error: { code: 'conflict' } },
+  });
+  (enrollRegisteredDevice as jest.Mock).mockRejectedValueOnce(conflict);
+  await expect(auth.login(username, 'reset-password')).rejects.toBe(conflict);
+  expect(useAuthStore.getState().sessionStatus).toBe('signed_out');
+  expect(enrollRegisteredDevice).toHaveBeenCalledTimes(1);
+  expect(VoiceEngine.removeProfile).not.toHaveBeenCalled();
+  expect(storage.storeTokens).not.toHaveBeenCalled();
+
+  (storage.readRetainedProfile as jest.Mock).mockResolvedValueOnce(profile);
+  (storage.getTokens as jest.Mock).mockResolvedValue(null);
+  await auth.removeSignedOutProfile();
+  expect(VoiceEngine.removeProfile).toHaveBeenCalledTimes(1);
+  expect(VoiceEngine.removeProfile).toHaveBeenCalledWith(scope, username);
+  expect(storage.writeRetainedProfile).toHaveBeenCalledWith(null);
+  expect(useAuthStore.getState().sessionStatus).toBe('logout_unconfirmed');
+  expect(auth.canRetryServerLogout()).toBe(false);
+  auth.dismissServerLogoutWarning();
+  expect(useAuthStore.getState().sessionStatus).toBe('signed_out');
+
+  useEnrolledCredentials();
+  (enrollRegisteredDevice as jest.Mock).mockResolvedValueOnce({
+    access_token: 'access', refresh_token: 'refresh', principal_id: enrolledID,
+    device_id: enrolledID, session_id: enrolledID, generation: 2, account_state: 'recovery_setup',
+  });
+  (client.get as jest.Mock).mockResolvedValueOnce({ data: { ...enrolledSnapshot, account_state: 'recovery_setup' } });
+  await auth.login(username, 'reset-password');
+  expect(useAuthStore.getState().sessionStatus).toBe('setup');
+  expect(useAuthStore.getState().hasIdentity).toBe(false);
+});
+
 it('leaves the app signed out when sign-in fails after profile removal', async () => {
   const profile = { principalId: enrolledID, scope: `principal:${enrolledID}`, username: 'alice' };
   useAuthStore.getState().clearAuth();
@@ -576,6 +614,19 @@ it.each([
   expect(storage.clearTokens).not.toHaveBeenCalled();
 });
 
+it('keeps the warning without Retry when an ordinary logout meets an unusable bearer', async () => {
+  useEnrolledCredentials();
+  const post = jest.spyOn(axios, 'post').mockRejectedValue(new axios.AxiosError('forbidden', undefined, undefined, undefined, {
+    status: 403, statusText: '', headers: {}, config: {} as any, data: {},
+  }));
+  try {
+    await auth.logout();
+    expect(useAuthStore.getState().sessionStatus).toBe('logout_unconfirmed');
+    expect(auth.canRetryServerLogout()).toBe(false);
+    expect(storage.clearTokens).toHaveBeenCalled();
+  } finally { post.mockRestore(); }
+});
+
 it('clears rejected credentials and requires sign-in on confirmed unauthorized restoration', async () => {
   (client.get as jest.Mock).mockRejectedValue(new axios.AxiosError('unauthorized', 'ERR_BAD_REQUEST', undefined, undefined,
     { status: 401, statusText: 'Unauthorized', data: { code: 'SESSION_INVALID' }, headers: {}, config: {} as any }));
@@ -593,4 +644,101 @@ it('rejects a late profile response after logout', async () => {
   finish({ data: { id: 'one', username: 'first' } });
   await expect(profile).rejects.toThrow();
   expect(useAuthStore.getState().hasIdentity).toBe(false);
+});
+
+const logoutAllURL = 'https://example.test/api/v2/auth/logout-all';
+
+it('signs out everywhere with the logout-all route and keeps device keys', async () => {
+  useEnrolledCredentials();
+  const post = jest.spyOn(axios, 'post').mockResolvedValue({});
+  try {
+    await auth.logoutEverywhere();
+    expect(post).toHaveBeenCalledWith(logoutAllURL, {}, expect.objectContaining({ headers: { Authorization: 'Bearer access' } }));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(nativeVoiceCoordinator.stopForSessionEnd).toHaveBeenCalled();
+    expect(storage.clearTokens).toHaveBeenCalled();
+    expect(VoiceEngine.removeProfile).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().sessionStatus).toBe('signed_out');
+  } finally { post.mockRestore(); }
+});
+
+it('retries an unconfirmed sign-out everywhere against the same route', async () => {
+  useEnrolledCredentials();
+  const post = jest.spyOn(axios, 'post').mockRejectedValueOnce(new Error('offline')).mockResolvedValue({});
+  try {
+    await auth.logoutEverywhere();
+    expect(useAuthStore.getState().sessionStatus).toBe('logout_unconfirmed');
+    expect(storage.clearTokens).toHaveBeenCalled();
+    await auth.retryServerLogout();
+    expect(post.mock.calls.map((call) => call[0])).toEqual([logoutAllURL, logoutAllURL]);
+    expect(useAuthStore.getState().sessionStatus).toBe('signed_out');
+    // The all-sessions choice must not leak into a later ordinary logout.
+    useAuthStore.getState().setUser({ id: 'one', username: 'first' });
+    await auth.logout();
+    expect(post).toHaveBeenLastCalledWith('https://example.test/api/v2/auth/logout', {}, expect.any(Object));
+  } finally { post.mockRestore(); }
+});
+
+it('arms one enrollment deadline so a replacement finish survives the original deadline', async () => {
+  jest.useFakeTimers();
+  try {
+    useAuthStore.getState().clearAuth();
+    const id = enrolledID;
+    const session = { version: 2, principalId: id, deviceId: id, sessionId: id, generation: 2 };
+    let release!: () => void;
+    (enrollRegisteredDevice as jest.Mock).mockImplementation(async (_mode, _username, _password, options) => {
+      options.onFinishDispatched(); // first finish, rejected by the server
+      await new Promise<void>((resolve) => setTimeout(resolve, 5_000));
+      options.onFinishDispatched(); // replacement finish
+      await new Promise<void>((resolve) => { release = resolve; });
+      return { access_token: 'new', refresh_token: 'refresh', principal_id: id, device_id: id, session_id: id, generation: 2, account_state: 'active' };
+    });
+    (storage.getTokens as jest.Mock).mockResolvedValue({ accessToken: 'new', refreshToken: 'refresh', session });
+    (client.get as jest.Mock).mockResolvedValue({ data: { ...enrolledSnapshot, username: 'alice' } });
+    const pending = auth.login('alice', 'password');
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(jest.getTimerCount()).toBe(1);
+    release();
+    await pending;
+    expect(useAuthStore.getState().sessionStatus).toBe('authenticated');
+    expect(jest.getTimerCount()).toBe(0);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(useAuthStore.getState().sessionStatus).toBe('authenticated');
+    expect(storage.clearTokens).not.toHaveBeenCalled();
+  } finally { jest.useRealTimers(); }
+});
+
+it('clears credentials but keeps the unconfirmed warning without Retry when sign-out everywhere meets an unusable bearer', async () => {
+  useEnrolledCredentials();
+  const unauthorized = new axios.AxiosError('expired', undefined, undefined, undefined, {
+    status: 401, statusText: 'Unauthorized', headers: {}, config: {} as any, data: { error: { code: 'unauthorized' } },
+  });
+  const post = jest.spyOn(axios, 'post').mockRejectedValue(unauthorized);
+  try {
+    await auth.logoutEverywhere();
+    expect(useAuthStore.getState().sessionStatus).toBe('logout_unconfirmed');
+    expect(auth.canRetryServerLogout()).toBe(false);
+    await auth.retryServerLogout();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(storage.clearTokens).toHaveBeenCalled();
+    auth.dismissServerLogoutWarning();
+    expect(useAuthStore.getState().sessionStatus).toBe('signed_out');
+  } finally { post.mockRestore(); }
+});
+
+it('still offers retry after a transport failure of sign-out everywhere, then withdraws it on an unusable bearer', async () => {
+  useEnrolledCredentials();
+  const post = jest.spyOn(axios, 'post').mockRejectedValue(new axios.AxiosError('offline', 'ERR_NETWORK'));
+  try {
+    await auth.logoutEverywhere();
+    expect(useAuthStore.getState().sessionStatus).toBe('logout_unconfirmed');
+    expect(auth.canRetryServerLogout()).toBe(true);
+    post.mockRejectedValue(new axios.AxiosError('expired', undefined, undefined, undefined, {
+      status: 401, statusText: '', headers: {}, config: {} as any, data: {},
+    }));
+    await auth.retryServerLogout();
+    // A rejected bearer is not proof of revocation: the warning stays, but Retry goes away.
+    expect(useAuthStore.getState().sessionStatus).toBe('logout_unconfirmed');
+    expect(auth.canRetryServerLogout()).toBe(false);
+  } finally { post.mockRestore(); }
 });

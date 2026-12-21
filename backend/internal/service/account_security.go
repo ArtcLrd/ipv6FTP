@@ -63,16 +63,23 @@ type AccountSecurityRepo interface {
 	ReplaceRecoverySet(ctx context.Context, principalID string, expectedVersion int, verifiers []string) error
 	AckRecoverySet(ctx context.Context, principalID, verifier string) error
 	ActiveRecoveryVerifiers(ctx context.Context, principalID string) ([]string, error)
-	// ConsumeRecoveryVerifier marks one verifier used; false if already consumed.
-	ConsumeRecoveryVerifier(ctx context.Context, principalID, verifier string) (bool, error)
-
+	// CreateRecoveryGrantWithVerifier consumes a saved-code verifier and creates its
+	// credential-version-bound grant in one transaction.
+	CreateRecoveryGrantWithVerifier(ctx context.Context, principalID string, credentialVersion int, verifier, tokenHash string, expires time.Time) error
 	CreateRecoveryGrant(ctx context.Context, principalID string, credentialVersion int, method, tokenHash string, expires time.Time) error
 	// ConsumeRecoveryGrant atomically marks the grant used and returns its owner and credential version.
 	ConsumeRecoveryGrant(ctx context.Context, tokenHash string, now time.Time) (principalID string, credentialVersion int, err error)
 
-	// ApplyCredentialChange atomically sets the hash, increments the version when it still equals
-	// expectedVersion, revokes sessions and recovery grants, and (when revokeDevices) devices.
+	// ApplyCredentialChange atomically sets the hash and revokes authorization when the version matches.
 	ApplyCredentialChange(ctx context.Context, principalID string, expectedVersion int, newHash string, revokeDevices bool) error
+	// CompleteRecovery atomically consumes a grant, changes credentials, revokes old authorization,
+	// and replaces the saved-code set.
+	// The grant is rechecked under the account lock using a database timestamp taken after the lock.
+	CompleteRecovery(ctx context.Context, tokenHash string, newHash string, verifiers []string) error
+	// PreflightRecoveryGrant is a read-only advisory check (unused, unrevoked, unexpired, current
+	// credential version). It never consumes the grant; ErrGrantUnusable or ErrStaleCredential
+	// means expensive completion work must be skipped.
+	PreflightRecoveryGrant(ctx context.Context, tokenHash string, now time.Time) error
 
 	// SupersedeAndStoreChallenge supersedes any active challenge for the same purpose/owner/version and stores the new one with its outbox item.
 	SupersedeAndStoreChallenge(ctx context.Context, c Challenge, item OutboxItem) (string, error)
@@ -146,6 +153,12 @@ func (s *AccountSecurityService) RequireFreshAuth(ctx context.Context, principal
 	return err
 }
 
+// FreshAuthVersion is RequireFreshAuth plus the verified credential version, for
+// writes that must recheck it inside their own transaction.
+func (s *AccountSecurityService) FreshAuthVersion(ctx context.Context, principalID, grant, operation string) (int, error) {
+	return s.freshAuthVersion(ctx, principalID, grant, operation)
+}
+
 func (s *AccountSecurityService) freshAuthVersion(ctx context.Context, principalID, grant, operation string) (int, error) {
 	denied := apiErr(contracts.CodeForbidden, "Fresh authentication required")
 	parts := strings.Split(grant, ".")
@@ -178,15 +191,23 @@ func (s *AccountSecurityService) RegenerateRecoveryCodes(ctx context.Context, pr
 	return s.issueRecoveryCodes(ctx, principalID, version)
 }
 
-func (s *AccountSecurityService) issueRecoveryCodes(ctx context.Context, principalID string, expectedVersion int) ([]string, error) {
+func (s *AccountSecurityService) generateRecoveryCodes() ([]string, []string, error) {
 	set, err := accountpolicy.GenerateRecoverySet(s.cfg.RecoveryPepper, nil)
 	if err != nil {
-		return nil, apiErr(contracts.CodeUnavailable, "Could not generate codes")
+		return nil, nil, apiErr(contracts.CodeUnavailable, "Could not generate codes")
 	}
 	verifiers := make([]string, len(set))
 	display := make([]string, len(set))
 	for i, c := range set {
 		verifiers[i], display[i] = c.Verifier, c.Display
+	}
+	return verifiers, display, nil
+}
+
+func (s *AccountSecurityService) issueRecoveryCodes(ctx context.Context, principalID string, expectedVersion int) ([]string, error) {
+	verifiers, display, err := s.generateRecoveryCodes()
+	if err != nil {
+		return nil, err
 	}
 	if err := s.repo.ReplaceRecoverySet(ctx, principalID, expectedVersion, verifiers); errors.Is(err, ErrStaleCredential) {
 		return nil, apiErr(contracts.CodeConflict, "Account changed; retry")
@@ -236,50 +257,63 @@ func (s *AccountSecurityService) ChangePassword(ctx context.Context, principalID
 // ---- recovery ----
 
 type recoveryToken struct {
-	Principal string `json:"p,omitempty"`
+	Principal string `json:"p"`
 	Method    string `json:"m"`
-	Challenge string `json:"c,omitempty"`
+	Challenge string `json:"c"`
 	Expires   int64  `json:"e"`
-	Nonce     string `json:"n"`
 }
 
-func (s *AccountSecurityService) signToken(t recoveryToken) string {
-	body, _ := json.Marshal(t)
-	enc := base64.RawURLEncoding.EncodeToString(body)
-	m := hmac.New(sha256.New, s.cfg.RecoveryPepper)
-	m.Write([]byte("recovery-id-v1|" + enc))
-	return enc + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+func (s *AccountSecurityService) recoveryAEAD() (cipher.AEAD, error) {
+	key := sha256.Sum256(append([]byte("recovery-id-v2|"), s.cfg.RecoveryPepper...))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+// signToken encrypts account-linked claims as well as authenticating them so an
+// unauthenticated client cannot read principal or challenge metadata.
+func (s *AccountSecurityService) signToken(t recoveryToken) (string, error) {
+	body, err := json.Marshal(t)
+	if err != nil {
+		return "", err
+	}
+	aead, err := s.recoveryAEAD()
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := crand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := aead.Seal(nonce, nonce, body, []byte("recovery-id-v2"))
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
 func (s *AccountSecurityService) openToken(tok string) (recoveryToken, bool) {
-	parts := strings.Split(tok, ".")
-	if len(parts) != 2 {
+	sealed, err := base64.RawURLEncoding.DecodeString(tok)
+	if err != nil {
 		return recoveryToken{}, false
 	}
-	m := hmac.New(sha256.New, s.cfg.RecoveryPepper)
-	m.Write([]byte("recovery-id-v1|" + parts[0]))
-	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil || !hmac.Equal(sig, m.Sum(nil)) {
+	aead, err := s.recoveryAEAD()
+	if err != nil || len(sealed) < aead.NonceSize()+aead.Overhead() {
 		return recoveryToken{}, false
 	}
-	body, err := base64.RawURLEncoding.DecodeString(parts[0])
+	nonce, ciphertext := sealed[:aead.NonceSize()], sealed[aead.NonceSize():]
+	body, err := aead.Open(nil, nonce, ciphertext, []byte("recovery-id-v2"))
 	var t recoveryToken
-	if err != nil || json.Unmarshal(body, &t) != nil || s.now().Unix() > t.Expires {
+	if err != nil || json.Unmarshal(body, &t) != nil || s.now().Unix() >= t.Expires {
 		return recoveryToken{}, false
 	}
 	return t, true
 }
 
-func (s *AccountSecurityService) newNonce() string {
-	b := make([]byte, 9)
-	_, _ = crand.Read(b)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
 // BeginRecovery always returns an opaque recovery_id; the response never
 // reveals whether the account or address exists.
 func (s *AccountSecurityService) BeginRecovery(ctx context.Context, method, identifier string) (string, error) {
-	tok := recoveryToken{Method: method, Expires: s.now().Add(recoveryGrantLifetime).Unix(), Nonce: s.newNonce()}
+	const absentUUID = "00000000-0000-0000-0000-000000000000"
+	tok := recoveryToken{Principal: absentUUID, Method: method, Challenge: absentUUID, Expires: s.now().Add(recoveryGrantLifetime).Unix()}
 	switch method {
 	case "saved_code":
 		if pid, err := s.repo.FindPrincipalByUsername(ctx, accountpolicy.CanonicalUsername(identifier)); err == nil {
@@ -296,7 +330,11 @@ func (s *AccountSecurityService) BeginRecovery(ctx context.Context, method, iden
 	default:
 		return "", apiErr(contracts.CodeValidationFailed, "Unsupported method")
 	}
-	return s.signToken(tok), nil
+	id, err := s.signToken(tok)
+	if err != nil {
+		return "", apiErr(contracts.CodeUnavailable, "Recovery unavailable")
+	}
+	return id, nil
 }
 
 // ProveRecovery verifies a saved code or emailed code and returns a one-time recovery grant.
@@ -320,9 +358,17 @@ func (s *AccountSecurityService) ProveRecovery(ctx context.Context, recoveryID, 
 		if idx < 0 {
 			return "", generic
 		}
-		if used, err := s.repo.ConsumeRecoveryVerifier(ctx, tok.Principal, verifiers[idx]); err != nil || !used {
-			return "", generic
+		grant, _, err := newOpaqueToken()
+		if err != nil {
+			return "", apiErr(contracts.CodeUnavailable, "Recovery unavailable")
 		}
+		if err := s.repo.CreateRecoveryGrantWithVerifier(ctx, tok.Principal, cred.Version, verifiers[idx], hashOpaqueToken(grant), s.now().Add(recoveryGrantLifetime)); err != nil {
+			if errors.Is(err, ErrGrantUnusable) || errors.Is(err, ErrStaleCredential) {
+				return "", generic
+			}
+			return "", apiErr(contracts.CodeUnavailable, "Recovery unavailable")
+		}
+		return grant, nil
 	case "email":
 		if tok.Challenge == "" {
 			return "", generic
@@ -356,21 +402,30 @@ func (s *AccountSecurityService) CompleteRecovery(ctx context.Context, grant, ne
 	if err := accountpolicy.ValidatePassword(newPassword); err != nil {
 		return nil, apiErr(contracts.CodeValidationFailed, err.Error())
 	}
-	pid, version, err := s.repo.ConsumeRecoveryGrant(ctx, hashOpaqueToken(grant), s.now())
-	if err != nil {
-		return nil, apiErr(contracts.CodeForbidden, "Recovery could not be completed")
+	tokenHash := hashOpaqueToken(grant)
+	// Reject unusable grants before any expensive hashing; the repository still
+	// rechecks and consumes the grant atomically.
+	if err := s.repo.PreflightRecoveryGrant(ctx, tokenHash, s.now()); err != nil {
+		if errors.Is(err, ErrGrantUnusable) || errors.Is(err, ErrStaleCredential) {
+			return nil, apiErr(contracts.CodeForbidden, "Recovery could not be completed")
+		}
+		return nil, apiErr(contracts.CodeUnavailable, "Recovery unavailable")
 	}
 	hash, err := hashPasswordCredential(newPassword)
 	if err != nil {
 		return nil, apiErr(contracts.CodeUnavailable, "Recovery unavailable")
 	}
-	if err := s.repo.ApplyCredentialChange(ctx, pid, version, hash, true); err != nil {
-		if errors.Is(err, ErrStaleCredential) {
+	verifiers, display, err := s.generateRecoveryCodes()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repo.CompleteRecovery(ctx, tokenHash, hash, verifiers); err != nil {
+		if errors.Is(err, ErrGrantUnusable) || errors.Is(err, ErrStaleCredential) {
 			return nil, apiErr(contracts.CodeForbidden, "Recovery could not be completed")
 		}
 		return nil, apiErr(contracts.CodeUnavailable, "Recovery unavailable")
 	}
-	return s.issueRecoveryCodes(ctx, pid, version+1)
+	return display, nil
 }
 
 // ---- recovery email ----

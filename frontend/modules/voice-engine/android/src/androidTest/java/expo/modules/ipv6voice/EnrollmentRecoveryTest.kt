@@ -15,6 +15,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
 class EnrollmentRecoveryTest : InstrumentationTestCase() {
@@ -163,6 +164,200 @@ class EnrollmentRecoveryTest : InstrumentationTestCase() {
     }
   }
 
+  fun testRevokedIdentityReplacementIsScopedAtomicAndSurvivesRestart() {
+    val context = instrumentation.targetContext
+    val principal = UUID.randomUUID().toString()
+    val scope = "principal:$principal"
+    val origin = "https://${UUID.randomUUID()}.test"
+    val challenge = UUID.randomUUID().toString()
+    val server = responder()
+    val identities = SecureIdentityStore(context)
+    val handshake = EnrollmentHandshake(context)
+    val pins = context.getSharedPreferences("ipv6_enrollment_server_pins_v1", Context.MODE_PRIVATE)
+    val peers = context.getSharedPreferences("ipv6_voice_peers_v1", Context.MODE_PRIVATE)
+    val oldIdentity = identities.publicIdentity(scope)
+    val unrelatedScope = "unrelated-${UUID.randomUUID()}"
+    val unrelatedPeer = "$unrelatedScope|peer"
+    val accountPeer = "$scope|peer"
+    try {
+      assertTrue(pins.edit().putString(origin, "k1:${publicKey(server)}").commit())
+      assertTrue(peers.edit().putString(accountPeer, "trusted").putString(unrelatedPeer, "unrelated").commit())
+      val initial = handshake.begin(challenge, principal, encode(nonce), publicKey(server),
+        "k1", origin, 120, null, null)
+
+      handshake.replaceRevokedIdentity(challenge, principal)
+
+      val replacement = SecureIdentityStore(context).publicIdentity(scope)
+      assertFalse(oldIdentity.contentEquals(replacement))
+      assertTrue(replacement.contentEquals(SecureIdentityStore(context).publicIdentity(scope)))
+      assertEquals("trusted", peers.getString(accountPeer, null))
+      assertEquals("unrelated", peers.getString(unrelatedPeer, null))
+      assertEquals("k1:${publicKey(server)}", pins.getString(origin, null))
+
+      val nextChallenge = UUID.randomUUID().toString()
+      val next = handshake.begin(nextChallenge, principal, encode(ByteArray(32) { (it + 1).toByte() }),
+        publicKey(server), "k1", origin, 120, null, null)
+      assertFalse(initial == next)
+      handshake.cancel(nextChallenge)
+    } finally {
+      server.destroy()
+      handshake.cancel()
+      identities.removeProfile(scope, "")
+      identities.removeProfile(unrelatedScope, "")
+      removePins(context, origin)
+    }
+  }
+
+  fun testCancellationBeforeReplacementCommitPreservesLegacyIdentityAndPeerScope() {
+    val context = instrumentation.targetContext
+    val scope = "principal:${UUID.randomUUID()}"
+    val legacyScope = "legacy-${UUID.randomUUID()}"
+    val peerKey = "$legacyScope|peer"
+    val peers = context.getSharedPreferences("ipv6_voice_peers_v1", Context.MODE_PRIVATE)
+    val identities = SecureIdentityStore(context)
+    val legacyIdentity = identities.publicIdentity(legacyScope)
+    try {
+      assertTrue(peers.edit().putString(peerKey, "trusted").commit())
+      var commitReached = false
+      try {
+        identities.replaceRevokedIdentity(scope, legacyScope) {
+          commitReached = true
+          false
+        }
+        fail("Cancellation before commit must reject replacement")
+      } catch (_: IllegalStateException) {
+        // The persistence callback returned false, so no preference commit occurred.
+      }
+      assertTrue(commitReached)
+      assertTrue(legacyIdentity.contentEquals(identities.publicIdentity(legacyScope)))
+      assertNull(identities.identityFingerprint(scope))
+      assertEquals("trusted", peers.getString(peerKey, null))
+      assertFalse(peers.contains("$scope|peer"))
+    } finally {
+      legacyIdentity.fill(0)
+      identities.removeProfile(scope, "")
+      identities.removeProfile(legacyScope, "")
+    }
+  }
+
+  fun testCancellationRacingRevokedLegacyReplacementPreservesLegacyScope() {
+    val context = instrumentation.targetContext
+    val principal = UUID.randomUUID().toString()
+    val scope = "principal:$principal"
+    val legacyScope = "legacy-${UUID.randomUUID()}"
+    val origin = "https://${UUID.randomUUID()}.test"
+    val challenge = UUID.randomUUID().toString()
+    val server = responder()
+    val identities = SecureIdentityStore(context)
+    val handshake = EnrollmentHandshake(context)
+    val peers = context.getSharedPreferences("ipv6_voice_peers_v1", Context.MODE_PRIVATE)
+    val legacyPeer = "$legacyScope|peer"
+    val accountPeer = "$scope|peer"
+    val legacyIdentity = identities.publicIdentity(legacyScope)
+    val cancelFailure = AtomicReference<Throwable?>()
+    val replacementFailure = AtomicReference<Throwable?>()
+    val replacementCompleted = AtomicReference<Boolean>(false)
+    var cancelThread: Thread? = null
+    var replacementThread: Thread? = null
+    try {
+      assertTrue(peers.edit().putString(legacyPeer, "trusted").commit())
+      handshake.begin(challenge, principal, encode(nonce), publicKey(server), "k1", origin, 120,
+        legacyScope, null)
+      assertNull(identities.identityFingerprint(scope))
+      assertEquals("trusted", peers.getString(legacyPeer, null))
+      assertFalse(peers.contains(accountPeer))
+
+      synchronized(handshake) {
+        cancelThread = Thread {
+          try {
+            handshake.cancel(challenge)
+          } catch (error: Throwable) {
+            cancelFailure.set(error)
+          }
+        }.apply { name = "enrollment-cancel"; start() }
+        assertTrue("cancel did not block on the held handshake monitor", waitUntilBlocked(cancelThread!!))
+
+        replacementThread = Thread {
+          try {
+            handshake.replaceRevokedIdentity(challenge, principal)
+            replacementCompleted.set(true)
+          } catch (error: Throwable) {
+            replacementFailure.set(error)
+          }
+        }.apply { name = "enrollment-replacement"; start() }
+        assertTrue("replacement did not block on the held handshake monitor", waitUntilBlocked(replacementThread!!))
+      }
+
+      cancelThread!!.join(TimeUnit.SECONDS.toMillis(5))
+      replacementThread!!.join(TimeUnit.SECONDS.toMillis(5))
+      assertFalse("cancel thread did not terminate", cancelThread!!.isAlive)
+      assertFalse("replacement thread did not terminate", replacementThread!!.isAlive)
+      assertNull("cancel failed", cancelFailure.get())
+      assertFalse("replacement completed after cancellation won the gate", replacementCompleted.get())
+      assertTrue("replacement must reject the cancelled enrollment", replacementFailure.get() is IllegalStateException)
+
+      assertTrue(legacyIdentity.contentEquals(identities.publicIdentity(legacyScope)))
+      assertNull(identities.identityFingerprint(scope))
+      assertEquals("trusted", peers.getString(legacyPeer, null))
+      assertFalse(peers.contains(accountPeer))
+    } finally {
+      var threadsTerminated = true
+      listOfNotNull(cancelThread, replacementThread).forEach { thread ->
+        if (thread.isAlive) {
+          thread.interrupt()
+          thread.join(TimeUnit.SECONDS.toMillis(5))
+        }
+        threadsTerminated = threadsTerminated && !thread.isAlive
+      }
+      handshake.cancel()
+      server.destroy()
+      legacyIdentity.fill(0)
+      identities.removeProfile(scope, "")
+      identities.removeProfile(legacyScope, "")
+      peers.edit().remove(accountPeer).remove(legacyPeer).commit()
+      removePins(context, origin)
+      assertTrue("enrollment worker thread did not terminate", threadsTerminated)
+    }
+  }
+
+  fun testRevokedLegacyIdentityIsRemovedAndNeverSelectedAgain() {
+    val context = instrumentation.targetContext
+    val principal = UUID.randomUUID().toString()
+    val scope = "principal:$principal"
+    val legacyScope = "legacy-${UUID.randomUUID()}"
+    val origin = "https://${UUID.randomUUID()}.test"
+    val server = responder()
+    val identities = SecureIdentityStore(context)
+    val handshake = EnrollmentHandshake(context)
+    val peers = context.getSharedPreferences("ipv6_voice_peers_v1", Context.MODE_PRIVATE)
+    val legacyPeer = "$legacyScope|peer"
+    try {
+      val oldKey = identities.publicIdentity(legacyScope)
+      assertTrue(peers.edit().putString(legacyPeer, "trusted").commit())
+      val challenge = UUID.randomUUID().toString()
+      handshake.begin(challenge, principal, encode(nonce), publicKey(server), "k1", origin, 120,
+        legacyScope, null)
+
+      handshake.replaceRevokedIdentity(challenge, principal)
+
+      assertNull(identities.identityFingerprint(legacyScope))
+      assertFalse(oldKey.contentEquals(identities.publicIdentity(scope)))
+      assertEquals("trusted", peers.getString(legacyPeer, null))
+      assertEquals("trusted", peers.getString("$scope|peer", null))
+      val nextChallenge = UUID.randomUUID().toString()
+      handshake.begin(nextChallenge, principal, encode(ByteArray(32) { (it + 1).toByte() }),
+        publicKey(server), "k1", origin, 120, legacyScope, null)
+      assertFalse(oldKey.contentEquals(identities.publicIdentity(scope)))
+      handshake.cancel(nextChallenge)
+    } finally {
+      server.destroy()
+      handshake.cancel()
+      identities.removeProfile(scope, "")
+      identities.removeProfile(legacyScope, "")
+      removePins(context, origin)
+    }
+  }
+
   fun testConcurrentEnrollmentUsesOneScopedKey() {
     val context = instrumentation.targetContext
     val scope = "principal:${UUID.randomUUID()}"
@@ -184,6 +379,18 @@ class EnrollmentRecoveryTest : InstrumentationTestCase() {
       executor.shutdownNow()
       SecureIdentityStore(context).removeProfile(scope, "")
     }
+  }
+
+  private fun waitUntilBlocked(thread: Thread, timeoutMillis: Long = 5_000): Boolean {
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+    while (System.nanoTime() < deadline) {
+      when (thread.state) {
+        Thread.State.BLOCKED -> return true
+        Thread.State.TERMINATED -> return false
+        else -> Thread.yield()
+      }
+    }
+    return thread.state == Thread.State.BLOCKED
   }
 
   private fun responder() = HandshakeState("Noise_IK_25519_ChaChaPoly_SHA256", HandshakeState.RESPONDER)

@@ -12,8 +12,9 @@ import {
   SetupGrantResponseSchema,
   SetupResumeRequestSchema,
 } from '../../core/api/contractsV2';
-import { assertIdentityGeneration, currentIdentityGeneration } from './generation';
+import { assertIdentityGeneration, currentIdentityGeneration, identitySignal } from './generation';
 import { readRetainedProfile, writeRetainedProfile } from '../../core/storage/secure';
+import { normalizeError } from '../../core/api/appErrors';
 
 export interface EnrollmentOptions {
   signal?: AbortSignal;
@@ -24,6 +25,13 @@ export class EnrollmentUncertainError extends Error {
   constructor() {
     super('Enrollment could not be confirmed. Sign in with your password to reconcile the session.');
     this.name = 'EnrollmentUncertainError';
+  }
+}
+
+export class EnrollmentIdentityReplacedError extends Error {
+  constructor() {
+    super('The revoked device identity was replaced, but enrollment was interrupted. Resume enrollment by signing in with your password.');
+    this.name = 'EnrollmentIdentityReplacedError';
   }
 }
 
@@ -38,13 +46,27 @@ export async function enrollRegisteredDevice(
 ) {
   if (!API_BASE_URL.startsWith('https://')) throw new Error('Device enrollment requires HTTPS');
   const generation = currentIdentityGeneration();
+  const generationAbortSignal = identitySignal();
   const controller = new AbortController();
-  const abortFromCaller = () => controller.abort();
-  if (options.signal?.aborted) controller.abort();
-  else options.signal?.addEventListener('abort', abortFromCaller, { once: true });
+  const pendingProofIds = new Set<string>();
+  const cancelNativePending = () => {
+    for (const pendingId of pendingProofIds) {
+      void VoiceEngine.cancelEnrollmentProof(pendingId).catch(() => undefined);
+    }
+  };
+  const abortAttempt = () => {
+    controller.abort();
+    cancelNativePending();
+  };
   const signal = controller.signal;
   const config = { public: true, signal };
-  let challengeId: string | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  let timeout: Promise<never> | undefined;
+  if (options.signal?.aborted || generationAbortSignal.aborted) abortAttempt();
+  else {
+    options.signal?.addEventListener('abort', abortAttempt, { once: true });
+    generationAbortSignal.addEventListener('abort', abortAttempt, { once: true });
+  }
   const checkCurrent = () => {
     assertIdentityGeneration(generation);
     if (signal.aborted) throw new Error('Device enrollment cancelled or unconfirmed');
@@ -74,13 +96,16 @@ export async function enrollRegisteredDevice(
     };
     let key = await fetchKey();
     let challenge = await fetchChallenge();
-    challengeId = challenge.challenge_id;
-    if (retained && challenge.principal_id !== retained.principalId) throw new Error('Remove the current profile from this device before signing in to another account.');
+    const assertChallengePrincipal = () => {
+      if (retained && challenge.principal_id !== retained.principalId) {
+        throw new Error('Remove the current profile from this device before signing in to another account.');
+      }
+    };
+    assertChallengePrincipal();
     if (challenge.server_key_id !== key.key_id) {
       key = await fetchKey();
       challenge = await fetchChallenge();
-      challengeId = challenge.challenge_id;
-      if (retained && challenge.principal_id !== retained.principalId) throw new Error('Remove the current profile from this device before signing in to another account.');
+      assertChallengePrincipal();
     }
     if (challenge.server_key_id !== key.key_id) throw new Error('Enrollment server key changed');
     if (!retained) {
@@ -88,50 +113,99 @@ export async function enrollRegisteredDevice(
       checkCurrent();
     }
 
-    const handshake = await VoiceEngine.beginEnrollmentProof({
-      challengeId: challenge.challenge_id,
-      principalId: challenge.principal_id,
-      nonce: challenge.nonce,
-      serverKey: key.public_key,
-      keyId: key.key_id,
-      origin: new URL(API_BASE_URL).origin,
-      rotation: key.rotation,
-      ttlSeconds: challenge.expires_in_seconds,
-      legacyScope: mode === 'resume' ? username.trim().toLowerCase() : undefined,
-    });
-    checkCurrent();
-    options.onFinishDispatched?.();
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_resolve, reject) => {
-      deadline = setTimeout(() => {
-        controller.abort();
-        reject(new EnrollmentUncertainError());
-      }, FINISH_DEADLINE_MS);
-    });
-    try {
-      const finishResponse = await Promise.race([
-        client.post(
-          '/api/v2/auth/enroll/finish',
-          EnrollFinishRequestSchema.parse({ challenge_id: challenge.challenge_id, handshake }),
-          config,
-        ),
-        timeout,
-      ]) as { data: unknown };
+    let replacementAttempted = false;
+    // One finish deadline per enrollment attempt; a replacement challenge reuses it.
+    const armDeadline = (): Promise<never> => {
+      if (!timeout) {
+        timeout = new Promise<never>((_resolve, reject) => {
+          deadline = setTimeout(() => {
+            abortAttempt();
+            reject(new EnrollmentUncertainError());
+          }, FINISH_DEADLINE_MS);
+        });
+        timeout.catch(() => undefined);
+      }
+      return timeout;
+    };
+    const completeChallenge = async (): Promise<ReturnType<typeof SessionGrantSchema.parse>> => {
+      const attemptChallenge = challenge;
+      pendingProofIds.add(attemptChallenge.challenge_id);
+      const handshake = await VoiceEngine.beginEnrollmentProof({
+        challengeId: attemptChallenge.challenge_id,
+        principalId: attemptChallenge.principal_id,
+        nonce: attemptChallenge.nonce,
+        serverKey: key.public_key,
+        keyId: key.key_id,
+        origin: new URL(API_BASE_URL).origin,
+        rotation: key.rotation,
+        ttlSeconds: attemptChallenge.expires_in_seconds,
+        legacyScope: mode === 'resume' ? username.trim().toLowerCase() : undefined,
+      });
       checkCurrent();
-      const finish = EnrollFinishResponseSchema.parse(finishResponse.data);
-      const proofResult = await Promise.race([
-        VoiceEngine.finishEnrollmentProof(challenge.challenge_id, finish.handshake),
-        timeout,
-      ]);
-      checkCurrent();
-      const grant = SessionGrantSchema.parse(JSON.parse(proofResult));
-      if (grant.principal_id !== challenge.principal_id) throw new Error('Enrollment account changed');
-      return grant;
-    } finally {
-      if (deadline) clearTimeout(deadline);
-    }
+      options.onFinishDispatched?.();
+      const attemptTimeout = armDeadline();
+      try {
+        let finishResponse: { data: unknown };
+        try {
+          finishResponse = await Promise.race([
+            client.post(
+              '/api/v2/auth/enroll/finish',
+              EnrollFinishRequestSchema.parse({ challenge_id: attemptChallenge.challenge_id, handshake }),
+              config,
+            ),
+            attemptTimeout,
+          ]) as { data: unknown };
+        } catch (error) {
+          if (error instanceof EnrollmentUncertainError) throw error;
+          checkCurrent();
+          if (replacementAttempted || normalizeError(error).code !== 'device_key_revoked') throw error;
+
+          // A definitive server rejection consumed this challenge. Obtain fresh
+          // same-principal authorization before replacing the local key.
+          replacementAttempted = true;
+          challenge = await fetchChallenge();
+          assertChallengePrincipal();
+          if (challenge.principal_id !== attemptChallenge.principal_id) throw new Error('Enrollment account changed');
+          if (challenge.server_key_id !== key.key_id) {
+            key = await fetchKey();
+            if (challenge.server_key_id !== key.key_id) throw new Error('Enrollment server key changed');
+          }
+          checkCurrent();
+          let identityReplaced = false;
+          try {
+            await VoiceEngine.replaceRevokedEnrollmentIdentity(attemptChallenge.challenge_id, attemptChallenge.principal_id);
+            identityReplaced = true;
+            pendingProofIds.delete(attemptChallenge.challenge_id);
+            checkCurrent();
+          } catch (error) {
+            if (identityReplaced) throw new EnrollmentIdentityReplacedError();
+            throw error;
+          }
+          return completeChallenge();
+        }
+
+        checkCurrent();
+        const finish = EnrollFinishResponseSchema.parse(finishResponse.data);
+        const proofResult = await Promise.race([
+          VoiceEngine.finishEnrollmentProof(attemptChallenge.challenge_id, finish.handshake),
+          attemptTimeout,
+        ]);
+        pendingProofIds.delete(attemptChallenge.challenge_id);
+        checkCurrent();
+        const grant = SessionGrantSchema.parse(JSON.parse(proofResult));
+        if (grant.principal_id !== attemptChallenge.principal_id) throw new Error('Enrollment account changed');
+        return grant;
+      } finally {
+        // The shared deadline is cleared once, by the attempt-level cleanup.
+      }
+    };
+    return await completeChallenge();
   } finally {
-    options.signal?.removeEventListener('abort', abortFromCaller);
-    if (challengeId) await VoiceEngine.cancelEnrollmentProof(challengeId).catch(() => undefined);
+    if (deadline) clearTimeout(deadline);
+    options.signal?.removeEventListener('abort', abortAttempt);
+    generationAbortSignal.removeEventListener('abort', abortAttempt);
+    await Promise.all([...pendingProofIds].map((pendingId) =>
+      VoiceEngine.cancelEnrollmentProof(pendingId).catch(() => undefined),
+    ));
   }
 }

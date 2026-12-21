@@ -19,7 +19,7 @@ internal class EnrollmentHandshake(context: Context) {
   private val identities = SecureIdentityStore(context)
   private val pins = context.getSharedPreferences("ipv6_enrollment_server_pins_v1", Context.MODE_PRIVATE)
   private val handler = Handler(Looper.getMainLooper())
-  private var pending: Pending? = null
+  @Volatile private var pending: Pending? = null
 
   private data class Pending(
     val challenge: String,
@@ -32,6 +32,8 @@ internal class EnrollmentHandshake(context: Context) {
     val legacyScope: String?,
     val signer: String?,
     val epoch: Long,
+    val cancellationGate: Any = Any(),
+    var cancelled: Boolean = false,
   ) {
     fun destroy() {
       legacyIdentity?.privateKey?.fill(0)
@@ -145,10 +147,35 @@ internal class EnrollmentHandshake(context: Context) {
   }
 
   @Synchronized
+  fun replaceRevokedIdentity(challenge: String, principal: String) {
+    val state = checkNotNull(pending) { "Enrollment is no longer pending" }
+    check(state.challenge == challenge && state.principal == principal) { "Enrollment attempt changed" }
+    try {
+      identities.replaceRevokedIdentity(
+        scope(principal),
+        state.legacyScope.takeIf { state.legacyIdentity != null },
+      ) { commit ->
+        synchronized(state.cancellationGate) {
+          check(!state.cancelled) { "Enrollment replacement cancelled before identity commit" }
+          commit()
+        }
+      }
+    } finally {
+      if (pending === state) pending = null
+      state.destroy()
+    }
+  }
+
   fun cancel(challenge: String? = null) {
-    if (challenge != null && pending?.challenge != challenge) return
-    pending?.destroy()
-    pending = null
+    val state = pending ?: return
+    if (challenge != null && state.challenge != challenge) return
+    synchronized(state.cancellationGate) { state.cancelled = true }
+    synchronized(this) {
+      if (pending === state) {
+        state.destroy()
+        pending = null
+      }
+    }
   }
 
   @Synchronized

@@ -67,6 +67,7 @@ interface NativeVoiceEngine {
   }): Promise<string>;
   finishEnrollmentProof(challengeId: string, handshake: string): Promise<string>;
   cancelEnrollmentProof(challengeId: string): Promise<void>;
+  replaceRevokedEnrollmentIdentity(challengeId: string, principalId: string): Promise<void>;
   getOrCreateIdentity(accountScope: string): Promise<DeviceIdentity>;
   identityFingerprint(accountScope: string): Promise<string | null>;
   removeProfile(accountScope: string, username: string): Promise<void>;

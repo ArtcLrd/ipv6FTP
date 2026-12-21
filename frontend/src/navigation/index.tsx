@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useReducer } from 'react';
 import { DefaultTheme, NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -10,6 +10,8 @@ import { RecoveryPage } from '../pages/RecoveryPage';
 import { AccountSetupPage } from '../pages/AccountSetupPage';
 import { ChangePasswordPage } from '../pages/ChangePasswordPage';
 import { RecoveryCodesPage } from '../pages/RecoveryCodesPage';
+import { ChangeUsernamePage } from '../pages/ChangeUsernamePage';
+import { SessionPage } from '../pages/SessionPage';
 import { ContactsPage } from '../pages/ContactsPage';
 import { CallsPage } from '../pages/CallsPage';
 import { AddUserPage } from '../pages/AddUserPage';
@@ -82,8 +84,8 @@ function TabNavigator({ isGuest }: { isGuest: boolean }) {
 export function RootNavigator() {
   const { hasIdentity, isGuest, isLoading } = useAuth();
   const status = useAuthStore((state) => state.sessionStatus);
+  const [, refreshLogoutWarning] = useReducer((tick: number) => tick + 1, 0);
   const { callState } = useCallStore();
-
   if (isLoading) {
     return (
       <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: Theme.colors.background }}>
@@ -123,8 +125,8 @@ export function RootNavigator() {
   if (status === 'logout_unconfirmed') {
     return <View style={lockedStyles.container}><View style={lockedStyles.card}>
       <Text style={lockedStyles.title}>Server logout unconfirmed</Text>
-      <Text style={lockedStyles.body}>This device has signed out locally, but the server could not confirm session revocation. Retry when connected, or continue to sign in.</Text>
-      {canRetryServerLogout() && <TouchableOpacity style={lockedStyles.button} onPress={() => void retryServerLogout()}><Text style={lockedStyles.buttonText}>Retry server logout</Text></TouchableOpacity>}
+      <Text style={lockedStyles.body}>This device has signed out locally, but the server could not confirm session revocation. {canRetryServerLogout() ? 'Retry when connected, or continue to sign in.' : 'Your session credential was no longer accepted, so a retry cannot confirm it. Continue to sign in.'}</Text>
+      {canRetryServerLogout() && <TouchableOpacity style={lockedStyles.button} onPress={() => void retryServerLogout().finally(refreshLogoutWarning)}><Text style={lockedStyles.buttonText}>Retry server logout</Text></TouchableOpacity>}
       <TouchableOpacity onPress={dismissServerLogoutWarning}><Text style={lockedStyles.body}>Continue to sign in</Text></TouchableOpacity>
     </View></View>;
   }
@@ -165,6 +167,8 @@ export function RootNavigator() {
               />
               <Stack.Screen name="ChangePassword" component={ChangePasswordPage} options={{ headerShown: false }} />
               <Stack.Screen name="RecoveryCodes" component={RecoveryCodesPage} options={{ headerShown: false }} />
+              <Stack.Screen name="ChangeUsername" component={ChangeUsernamePage} options={{ headerShown: false }} />
+              <Stack.Screen name="Session" component={SessionPage} options={{ headerShown: false }} />
               <Stack.Screen
                 name="Login"
                 component={LoginPage}

@@ -5,7 +5,7 @@ import {
   RecoveryBeginRequestSchema, RecoveryBeginResponseSchema, RecoveryCodesResponseSchema,
   RecoveryCompleteRequestSchema, RecoveryCompleteResponseSchema,
   RecoveryProveRequestSchema, RecoveryProveResponseSchema, RecoveryCodesRequestSchema, FRESH_AUTH_OPERATIONS,
-  RecoveryAckRequestSchema,
+  RecoveryAckRequestSchema, ProfileResponseSchema, SessionsResponseSchema, UsernameChangeRequestSchema,
 } from '../../core/api/contractsV2';
 import type { z } from 'zod';
 
@@ -14,6 +14,15 @@ import type { z } from 'zod';
  * contracts before leaving the device and responses before they are used.
  */
 const V2 = '/api/v2';
+
+/** A successful HTTP response whose body cannot be trusted against its contract. */
+export class InvalidApiResponseError extends Error {
+  constructor(cause: unknown) {
+    super('The server returned an invalid response.');
+    this.name = 'InvalidApiResponseError';
+    this.cause = cause;
+  }
+}
 
 function newOperationId(): string {
   // Not security sensitive; the server binds it to the actor and payload fingerprint.
@@ -26,7 +35,11 @@ function newOperationId(): string {
 
 async function post<S extends z.ZodTypeAny>(path: string, body: unknown, response: S, publicRequest = false): Promise<z.infer<S>> {
   const { data } = await client.post(`${V2}${path}`, body, publicRequest ? { public: true } : undefined);
-  return response.parse(data);
+  try {
+    return response.parse(data);
+  } catch (cause) {
+    throw new InvalidApiResponseError(cause);
+  }
 }
 
 // ---- recovery (unauthenticated; responses are intentionally generic) ----
@@ -81,4 +94,32 @@ export async function startEmailVerification(freshAuthGrant: string, email: stri
 export async function verifyEmail(challengeId: string, code: string): Promise<void> {
   const body = EmailVerifyRequestSchema.parse({ challenge_id: challengeId, code });
   await client.post(`${V2}/account/email/verify`, body, { headers: { 'Idempotency-Key': newOperationId() } });
+}
+
+// ---- profile and sessions ----
+
+async function read<S extends z.ZodTypeAny>(path: string, response: S): Promise<z.infer<S>> {
+  const { data } = await client.get(`${V2}${path}`);
+  try {
+    return response.parse(data);
+  } catch (cause) {
+    throw new InvalidApiResponseError(cause);
+  }
+}
+
+export type AccountProfile = z.infer<typeof ProfileResponseSchema>;
+export type AccountSession = z.infer<typeof SessionsResponseSchema>['sessions'][number];
+
+export function getProfile(): Promise<AccountProfile> {
+  return read('/account/profile', ProfileResponseSchema);
+}
+
+export async function listSessions(): Promise<AccountSession[]> {
+  return (await read('/account/sessions', SessionsResponseSchema)).sessions;
+}
+
+/** Never resend on an unknown outcome; reconcile the profile instead. */
+export async function changeUsername(freshAuthGrant: string, username: string): Promise<void> {
+  const body = UsernameChangeRequestSchema.parse({ fresh_auth_grant: freshAuthGrant, username });
+  await client.post(`${V2}/account/username`, body);
 }

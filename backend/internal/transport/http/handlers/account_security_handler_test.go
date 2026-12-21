@@ -47,6 +47,9 @@ func (f *fakeAccountAPI) RequireFreshAuth(_ context.Context, pid, g, op string) 
 	f.rec("require:" + op)
 	return f.freshErr
 }
+func (f *fakeAccountAPI) FreshAuthVersion(ctx context.Context, pid, g, op string) (int, error) {
+	return 1, f.RequireFreshAuth(ctx, pid, g, op)
+}
 func (f *fakeAccountAPI) ChangePassword(ctx context.Context, pid, grant, pw string) error {
 	if err := f.RequireFreshAuth(ctx, pid, grant, "password_change"); err != nil {
 		return err

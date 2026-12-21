@@ -8,7 +8,7 @@ import { networkManager } from '../core/network/netinfo';
 import { logger } from '../core/logger/logger';
 
 export function observeSessionResumption(): () => void {
-	const stopEvents = observeAccountEvents(reconcileEventSession);
+  const stopEvents = observeAccountEvents(reconcileEventSession);
   const reconcile = () => { void reconcileSession().catch(() => undefined); };
   let appState = AppState.currentState;
   const foreground = AppState.addEventListener('change', (next) => {

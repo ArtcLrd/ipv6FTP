@@ -47,13 +47,17 @@ sh scripts/test-integration-docker.sh
 
 The wrapper chooses a random project suffix. Leave the command running until the runner exits. It returns a nonzero status on failure and runs scoped Compose cleanup on exit, including its handled HUP/INT/TERM paths. On success, review the final selected/passed count and test output.
 
-The registry at `backend/testdata/integration-tiers.json` currently contains four registered tests:
+The registry at `backend/testdata/integration-tiers.json` currently contains eight registered tests (the recorded runs above predate the later additions):
 
 | Tier | Registered test |
 | --- | --- |
 | Critical | `internal/repository/accountsec`: `TestPostgresRegisteredEnrollment` |
 | High | `internal/repository/accountsec`: `TestPostgresUsernameAvailabilityAndRegistrationRace` |
 | High | `internal/repository/accountsec`: `TestPostgresAccountEventIsolationAndRollback` |
+| High | `internal/repository/accountsec`: `TestPostgresAccountRecoveryAtomicity` |
+| High | `internal/repository/accountsec`: `TestPostgresProfileAndSessionLifecycle` |
+| High | `internal/repository/accountsec`: `TestPostgresLogoutAllRechecksCallerUnderAccountLock` |
+| High | `internal/repository/accountsec`: `TestPostgresRecoveryCompletionUsesTimeAfterAccountLock` (waiter-specific lock waits, later-created competing set, expiry during wait, per-device recovery marker) |
 | High | `internal/transport/http/handlers`: `TestPostgresEventStreamIsolationReplayAndExpiry` |
 
 The Go runner defaults to `Critical,High` and its parser supports `-tiers Critical`, `-tiers High,Medium`, or `-tiers All`. However, the host Bash script runs `docker compose ... run ... runner` without forwarding its own arguments. **Do not append `-tiers` to the documented Bash command or imply that this wrapper supports tier overrides.** The runner's selection support is implemented, but no supported host invocation for overriding tiers is exposed by this wrapper. Updating the wrapper is a separate code change.
@@ -144,6 +148,10 @@ sh scripts/android-device.sh module-tests
 ```
 
 This runs `:ipv6ftp-voice-engine:connectedDebugAndroidTest` through `frontend/android/gradlew`. Record serial, API level, test count, and full result. A successful instrumentation run is not proof that calls work.
+
+### Pre-marker recovery fallback (separate disposable case)
+
+Only if a dedicated, known disposable account and phone profile already reproduce a reset completed before the recovery marker was written: sign in with the reset password and verify a generic enrollment conflict without automatic key replacement. From sign-in, explicitly select **Remove profile from this device**. If local removal shows **Server logout unconfirmed** with no retry, choose **Continue to sign in**, then sign in again with the reset password. Expect fresh enrollment and restricted recovery setup before activation. Scoped removal deletes that profile's local identity and saved peer trust. Do not use this on a real profile, as part of the normal profile-preserving recovery test, or as a substitute for it. Do not wipe app data or reinstall. If there is no such fixture, record the case as blocked rather than changing database rows. Report redacted status and screen outcomes only.
 
 ### Teardown
 

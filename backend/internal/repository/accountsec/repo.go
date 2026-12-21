@@ -216,6 +216,43 @@ func (r *Repo) CreateRecoveryGrant(ctx context.Context, principalID string, cred
 	return err
 }
 
+// CreateRecoveryGrantWithVerifier spends a saved code only if the scoped grant
+// can be inserted; transaction rollback preserves the code on any insert error.
+func (r *Repo) CreateRecoveryGrantWithVerifier(ctx context.Context, principalID string, credentialVersion int, verifier, tokenHash string, expires time.Time) error {
+	code, err := unhex(verifier)
+	if err != nil {
+		return err
+	}
+	grant, err := unhex(tokenHash)
+	if err != nil {
+		return err
+	}
+	return r.withTx(ctx, func(tx pgx.Tx) error {
+		version, err := lockAccount(ctx, tx, principalID)
+		if err != nil {
+			return err
+		}
+		if version != credentialVersion {
+			return service.ErrStaleCredential
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE iam.recovery_codes c SET consumed_at = NOW()
+			  FROM iam.recovery_code_sets s
+			 WHERE c.set_id = s.id AND s.principal_id = $1::uuid AND s.retired_at IS NULL
+			   AND c.verifier = $2 AND c.consumed_at IS NULL`, principalID, code)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return service.ErrGrantUnusable
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO iam.recovery_grants (principal_id, credential_version, method, token_hash, expires_at)
+			VALUES ($1::uuid, $2, 'saved_code', $3, $4)`, principalID, credentialVersion, grant, expires)
+		return err
+	})
+}
+
 func (r *Repo) ConsumeRecoveryGrant(ctx context.Context, tokenHash string, now time.Time) (string, int, error) {
 	b, err := unhex(tokenHash)
 	if err != nil {
@@ -242,34 +279,135 @@ func (r *Repo) ApplyCredentialChange(ctx context.Context, principalID string, ex
 		if current != expectedVersion {
 			return service.ErrStaleCredential
 		}
+		return applyCredentialChangeTx(ctx, tx, principalID, newHash, revokeDevices)
+	})
+}
+
+func applyCredentialChangeTx(ctx context.Context, tx pgx.Tx, principalID, newHash string, revokeDevices bool) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE iam.accounts SET password_hash = $2, credential_version = credential_version + 1
+		 WHERE principal_id = $1::uuid`, principalID, newHash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE iam.auth_sessions s
+		   SET revoked_at = GREATEST(s.issued_at, clock_timestamp())
+		 WHERE s.revoked_at IS NULL
+		   AND device_id IN (SELECT id FROM iam.devices WHERE principal_id = $1::uuid)`, principalID); err != nil {
+		return err
+	}
+	if revokeDevices {
 		if _, err := tx.Exec(ctx, `
-			UPDATE iam.accounts SET password_hash = $2, credential_version = credential_version + 1
-			 WHERE principal_id = $1::uuid`, principalID, newHash); err != nil {
+			UPDATE iam.devices d
+		   SET revoked_at = GREATEST(d.created_at, clock_timestamp())
+		 WHERE d.principal_id = $1::uuid AND d.revoked_at IS NULL`, principalID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE iam.auth_sessions s
-			   SET revoked_at = GREATEST(s.issued_at, clock_timestamp())
-			 WHERE s.revoked_at IS NULL
-			   AND device_id IN (SELECT id FROM iam.devices WHERE principal_id = $1::uuid)`, principalID); err != nil {
-			return err
-		}
-		if revokeDevices {
-			if _, err := tx.Exec(ctx, `
-				UPDATE iam.devices d
-			   SET revoked_at = GREATEST(d.created_at, clock_timestamp())
-			 WHERE d.principal_id = $1::uuid AND d.revoked_at IS NULL`, principalID); err != nil {
-				return err
-			}
-		}
-		// Any outstanding recovery grant belongs to the old credential.
-		_, err = tx.Exec(ctx, `
-			UPDATE iam.recovery_grants SET revoked_at = NOW()
-			 WHERE principal_id = $1::uuid AND used_at IS NULL AND revoked_at IS NULL`, principalID)
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE iam.recovery_grants SET revoked_at = clock_timestamp()
+		 WHERE principal_id = $1::uuid AND used_at IS NULL AND revoked_at IS NULL`, principalID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `SELECT iam.record_account_operation($1::uuid, 'credentials_changed', NULL), iam.append_account_event($1::uuid, 'credentials_changed', '{}'::jsonb)`, principalID)
+	return err
+}
+
+// CompleteRecovery consumes the grant, rotates credentials and authorization,
+// and replaces recovery codes under the same account-locked transaction.
+// Expiry and state timestamps come from the database clock read after the
+// account lock is held, so waiting for the lock cannot leave a stale "now".
+func (r *Repo) CompleteRecovery(ctx context.Context, tokenHash string, newHash string, verifiers []string) error {
+	grant, err := unhex(tokenHash)
+	if err != nil {
+		return service.ErrGrantUnusable
+	}
+	decoded := make([][]byte, len(verifiers))
+	for i, verifier := range verifiers {
+		b, err := unhex(verifier)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `SELECT iam.record_account_operation($1::uuid, 'credentials_changed', NULL), iam.append_account_event($1::uuid, 'credentials_changed', '{}'::jsonb)`, principalID)
+		decoded[i] = b
+	}
+	return r.withTx(ctx, func(tx pgx.Tx) error {
+		var principalID string
+		var expectedVersion int
+		if err := tx.QueryRow(ctx, `
+			SELECT principal_id::text, credential_version FROM iam.recovery_grants
+			 WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL`, grant).
+			Scan(&principalID, &expectedVersion); errors.Is(err, pgx.ErrNoRows) {
+			return service.ErrGrantUnusable
+		} else if err != nil {
+			return err
+		}
+		current, err := lockAccount(ctx, tx, principalID)
+		if err != nil {
+			return err
+		}
+		var now time.Time
+		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			return err
+		}
+		if current != expectedVersion {
+			return service.ErrStaleCredential
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE iam.recovery_grants SET used_at = $2
+			 WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2`, grant, now)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return service.ErrGrantUnusable
+		}
+		revokedRows, err := tx.Query(ctx, `
+			SELECT id::text FROM iam.devices WHERE principal_id = $1::uuid AND revoked_at IS NULL`, principalID)
+		if err != nil {
+			return err
+		}
+		var revokedDevices []string
+		for revokedRows.Next() {
+			var id string
+			if err := revokedRows.Scan(&id); err != nil {
+				revokedRows.Close()
+				return err
+			}
+			revokedDevices = append(revokedDevices, id)
+		}
+		revokedRows.Close()
+		if err := revokedRows.Err(); err != nil {
+			return err
+		}
+		if err := applyCredentialChangeTx(ctx, tx, principalID, newHash, true); err != nil {
+			return err
+		}
+		// Per-device marker, written with the revocation, lets CommitEnrollment tell a recovery reset
+		// from an ordinary credential change without comparing timestamps.
+		for _, id := range revokedDevices {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO iam.account_audit(principal_id, operation) VALUES ($1::uuid, $2)`,
+				principalID, recoveryDeviceMarker(id)); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE iam.recovery_code_sets SET retired_at = $2
+			 WHERE principal_id = $1::uuid AND retired_at IS NULL`, principalID, now); err != nil {
+			return err
+		}
+		var setID string
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO iam.recovery_code_sets (principal_id) VALUES ($1::uuid) RETURNING id::text`, principalID).Scan(&setID); err != nil {
+			return err
+		}
+		for _, verifier := range decoded {
+			if _, err := tx.Exec(ctx, `INSERT INTO iam.recovery_codes (set_id, verifier) VALUES ($1::uuid, $2)`, setID, verifier); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `UPDATE iam.accounts SET recovery_ack_at = NULL, activated_at = NULL WHERE principal_id = $1::uuid`, principalID)
 		return err
 	})
 }
@@ -373,4 +511,31 @@ func (r *Repo) AssignVerifiedEmail(ctx context.Context, principalID, email strin
 		}
 		return err
 	})
+}
+
+// PreflightRecoveryGrant is a read-only usability check run before expensive
+// password hashing. CompleteRecovery remains the authoritative atomic check.
+func (r *Repo) PreflightRecoveryGrant(ctx context.Context, tokenHash string, now time.Time) error {
+	grant, err := unhex(tokenHash)
+	if err != nil {
+		return service.ErrGrantUnusable
+	}
+	var grantVersion, current int
+	err = r.pool.QueryRow(ctx, `
+		SELECT g.credential_version, a.credential_version
+		  FROM iam.recovery_grants g
+		  JOIN iam.accounts a ON a.principal_id = g.principal_id
+		  JOIN iam.principals p ON p.id = a.principal_id AND p.disabled_at IS NULL
+		 WHERE g.token_hash = $1 AND g.used_at IS NULL AND g.revoked_at IS NULL AND g.expires_at > $2`, grant, now).
+		Scan(&grantVersion, &current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return service.ErrGrantUnusable
+	}
+	if err != nil {
+		return err
+	}
+	if grantVersion != current {
+		return service.ErrStaleCredential
+	}
+	return nil
 }

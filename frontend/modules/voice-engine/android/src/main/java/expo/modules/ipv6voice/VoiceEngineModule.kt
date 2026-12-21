@@ -44,6 +44,9 @@ class VoiceEngineModule : Module() {
     AsyncFunction("cancelEnrollmentProof") { challengeId: String ->
       if (enrollment.isInitialized()) enrollment.value.cancel(challengeId)
     }
+    AsyncFunction("replaceRevokedEnrollmentIdentity") { challengeId: String, principalId: String ->
+      enrollment.value.replaceRevokedIdentity(challengeId, principalId)
+    }
 
     AsyncFunction("getOrCreateIdentity") { accountScope: String ->
       mapOf("publicKey" to controller.getOrCreateIdentity(accountScope))

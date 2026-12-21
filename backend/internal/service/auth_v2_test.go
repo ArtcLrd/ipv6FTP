@@ -142,7 +142,10 @@ func (f *fakeEnrollRepo) CommitEnrollment(_ context.Context, c EnrollCommit) err
 		return ErrDeviceKeyTaken
 	}
 	if d, ok := a.devices[string(c.PublicKey)]; ok && d.revoked {
-		return ErrDeviceKeyTaken
+		if a.activated {
+			return ErrDeviceKeyTaken // mirrors the repository: specific code only for recovery-reset accounts
+		}
+		return ErrDeviceKeyRevoked
 	}
 	for _, s := range a.sessions {
 		s.revoked = true
@@ -342,6 +345,35 @@ func TestRegisteredBeginCreatesNoSessionAndRejectsWeakInput(t *testing.T) {
 	}
 }
 
+func TestRevokedDeviceKeyRejectionIsSpecificOnlyToTheSamePrincipal(t *testing.T) {
+	fx := newV2(t)
+	grant, pid := fx.register(t)
+	acct := fx.repo.accts[pid]
+	original := newPhone(t)
+	key := string(original.key.PublicKey().Bytes())
+	acct.devices[key] = &enrollDevice{id: newUUID(), revoked: true}
+	fx.repo.keyOwner[key] = pid
+	acct.acked = true
+	beforeGeneration := acct.generation
+
+	if _, err := fx.enroll(t, original, grant); errCode(err) != contracts.CodeDeviceKeyRevoked {
+		t.Fatalf("same-principal revoked key error = %v", err)
+	}
+	if acct.generation != beforeGeneration || len(acct.sessions) != 0 || len(acct.refreshHashes) != 0 || acct.activated || !acct.acked {
+		t.Fatalf("rejected own revoked-key enrollment changed account state: %+v", acct)
+	}
+
+	foreign := newPhone(t)
+	foreignKey := string(foreign.key.PublicKey().Bytes())
+	fx.repo.keyOwner[foreignKey] = "another-principal"
+	if _, err := fx.enroll(t, foreign, grant); errCode(err) != contracts.CodeConflict {
+		t.Fatalf("foreign-key rejection disclosed ownership: %v", err)
+	}
+	if acct.generation != beforeGeneration || len(acct.sessions) != 0 || len(acct.refreshHashes) != 0 {
+		t.Fatalf("rejected foreign-key enrollment changed account state: %+v", acct)
+	}
+}
+
 func TestFullEnrollmentDeliversTheSessionOnlyThroughNoise(t *testing.T) {
 	fx := newV2(t)
 	grant, pid := fx.register(t)
@@ -528,7 +560,7 @@ func TestNewPhoneReplacesTheOldOneAndRevokesItsAuthorization(t *testing.T) {
 	}
 	// A revoked phone cannot come back with its old key.
 	back, _ := fx.svc.ResumeSetup(context.Background(), "alice_01", goodPassword)
-	if _, err := fx.enroll(t, oldPhone, back.SetupGrant); errCode(err) != contracts.CodeConflict {
+	if _, err := fx.enroll(t, oldPhone, back.SetupGrant); errCode(err) != contracts.CodeDeviceKeyRevoked {
 		t.Fatalf("revoked key re-enrolled: %v", err)
 	}
 }
@@ -707,5 +739,22 @@ func TestNewAuthV2ServiceRejectsWeakConfig(t *testing.T) {
 	}
 	if _, err := NewAuthV2Service(nil, id, AuthV2Config{}); err == nil {
 		t.Error("nil repo accepted")
+	}
+}
+
+func TestRevokedDeviceKeyCodeIsLimitedToRecoveryResetAccounts(t *testing.T) {
+	fx := newV2(t)
+	grant, pid := fx.register(t)
+	acct := fx.repo.accts[pid]
+	phone := newPhone(t)
+	key := string(phone.key.PublicKey().Bytes())
+	acct.devices[key] = &enrollDevice{id: newUUID(), revoked: true}
+	fx.repo.keyOwner[key] = pid
+	acct.activated = true // an active account whose phone was replaced is not a recovery reset
+	if _, err := fx.enroll(t, phone, grant); errCode(err) != contracts.CodeConflict {
+		t.Fatalf("activated account revoked key error = %v, want generic conflict", err)
+	}
+	if len(acct.sessions) != 0 {
+		t.Fatal("rejected enrollment created a session")
 	}
 }

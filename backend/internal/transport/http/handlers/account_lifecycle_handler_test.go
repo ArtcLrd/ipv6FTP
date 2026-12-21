@@ -27,8 +27,8 @@ func (f *fakeLifeAPI) UsernameAvailable(_ context.Context, u string) (bool, erro
 	f.rec("avail:" + u)
 	return u == "free_name", f.err
 }
-func (f *fakeLifeAPI) ChangeUsername(_ context.Context, pid, g, u string) error {
-	f.rec("rename:" + pid + ":" + g + ":" + u)
+func (f *fakeLifeAPI) ChangeUsername(_ context.Context, pid, sid, g, u string) error {
+	f.rec("rename:" + pid + ":" + sid + ":" + g + ":" + u)
 	return f.err
 }
 func (f *fakeLifeAPI) RequestDeletion(_ context.Context, pid, g string) (time.Time, error) {
@@ -52,8 +52,8 @@ func (f *fakeLifeAPI) RevokeSession(_ context.Context, pid, sid string) error {
 	f.rec("revoke:" + pid + ":" + sid)
 	return f.err
 }
-func (f *fakeLifeAPI) RevokeAllSessions(_ context.Context, pid string) error {
-	f.rec("logoutall:" + pid)
+func (f *fakeLifeAPI) RevokeAllSessions(_ context.Context, pid, sid string) error {
+	f.rec("logoutall:" + pid + ":" + sid)
 	return f.err
 }
 
@@ -96,7 +96,7 @@ func TestLifecycleAuthenticatedRoutesNeedASessionAndUseItsPrincipal(t *testing.T
 			t.Errorf("%s with a token: %d %s", name, rr.Code, rr.Body.String())
 		}
 	}
-	want := []string{"profile:" + pid, "sessions:" + pid, "rename:" + pid + ":g:new_name", "delete:" + pid + ":g", "revoke:" + pid + ":" + sessUUID, "logoutall:" + pid}
+	want := []string{"profile:" + pid, "sessions:" + pid, "rename:" + pid + ":sid:g:new_name", "delete:" + pid + ":g", "revoke:" + pid + ":" + sessUUID, "logoutall:" + pid + ":sid"}
 	if len(api.calls) != len(want) {
 		t.Fatalf("calls %v", api.calls)
 	}

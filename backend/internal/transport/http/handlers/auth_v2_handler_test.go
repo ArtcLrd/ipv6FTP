@@ -191,6 +191,15 @@ func TestAuthV2ErrorsMapAndInternalsStayHidden(t *testing.T) {
 	}
 }
 
+func TestAuthV2RevokedDeviceKeyErrorKeepsConflictStatusAndCode(t *testing.T) {
+	api := &fakeAuthV2{err: apperr.NewCoded("Replace this device key", http.StatusConflict, contracts.CodeDeviceKeyRevoked, nil)}
+	h := NewAuthV2Handler(api, quiet())
+	rr := post(h.EnrollFinish, `{"challenge_id":"`+sessUUID+`","handshake":"`+goodHandshake+`"}`, "")
+	if rr.Code != http.StatusConflict || errorCode(t, rr) != contracts.CodeDeviceKeyRevoked {
+		t.Fatalf("%d %s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestAuthV2FailsClosedWhenNotConfigured(t *testing.T) {
 	h := NewAuthV2Handler(nil, quiet())
 	if rr := post(h.RegisteredBegin, `{"username":"alice_01","password":"correct horse battery staple","schema_version":2}`, ""); rr.Code != http.StatusServiceUnavailable {

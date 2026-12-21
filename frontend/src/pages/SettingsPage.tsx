@@ -62,6 +62,28 @@ export function SettingsPage() {
         <>
           <Text style={styles.sectionTitle}>Account</Text>
           <NeuCard style={styles.settingGroup}>
+            <TouchableOpacity style={styles.settingItem} onPress={() => navigation.navigate('ChangeUsername')} accessibilityRole="button">
+              <View style={styles.settingItemLeft}>
+                <Ionicons name="person-outline" size={20} color={Theme.colors.accent} style={styles.settingIcon} />
+                <View style={styles.settingItemDetails}>
+                  <Text style={styles.settingLabel}>Change username</Text>
+                  <Text style={styles.settingSub}>Once every 30 days</Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={Theme.colors.textSecondary} />
+            </TouchableOpacity>
+            <View style={styles.settingDivider} />
+            <TouchableOpacity style={styles.settingItem} onPress={() => navigation.navigate('Session')} accessibilityRole="button">
+              <View style={styles.settingItemLeft}>
+                <Ionicons name="phone-portrait-outline" size={20} color={Theme.colors.accent} style={styles.settingIcon} />
+                <View style={styles.settingItemDetails}>
+                  <Text style={styles.settingLabel}>Session</Text>
+                  <Text style={styles.settingSub}>This phone and sign out everywhere</Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={Theme.colors.textSecondary} />
+            </TouchableOpacity>
+            <View style={styles.settingDivider} />
             <TouchableOpacity style={styles.settingItem} onPress={() => navigation.navigate('ChangePassword')} accessibilityRole="button">
               <View style={styles.settingItemLeft}>
                 <Ionicons name="key-outline" size={20} color={Theme.colors.accent} style={styles.settingIcon} />

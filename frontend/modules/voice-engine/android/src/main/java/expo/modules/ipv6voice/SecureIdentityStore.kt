@@ -27,6 +27,8 @@ internal class SecureIdentityStore(private val context: Context) {
 
   fun publicIdentity(scope: String): ByteArray = loadOrCreate(scope).useIdentity { it.publicKey.copyOf() }
 
+  fun hasIdentity(scope: String): Boolean = loadExisting(scope)?.useIdentity { true } ?: false
+
   private fun usableIdentity(scope: String): DeviceIdentity? {
     val identity = try {
       loadExisting(scope) ?: return null
@@ -74,7 +76,66 @@ internal class SecureIdentityStore(private val context: Context) {
       createIdentity(id) to false
     }
 
-  fun hasIdentity(scope: String): Boolean = loadExisting(scope)?.useIdentity { true } ?: false
+  /** Replace a server-revoked identity without touching scoped peer trust or server pins. */
+  fun replaceRevokedIdentity(
+    scope: String,
+    legacyScope: String? = null,
+    commitReplacement: (() -> Boolean) -> Boolean = { commit -> commit() },
+  ): Unit = synchronized(identityLock) {
+    require(scope.isNotBlank()) { "account scope is required" }
+    val id = scopeId(scope)
+    val legacy = legacyScope?.takeIf { it.isNotBlank() && scopeId(it) != id }
+    val old = loadExisting(scope) ?: legacy?.let { loadExisting(it) }
+      ?: throw IllegalStateException("Revoked device identity is unavailable")
+    try {
+      val dh = Noise.createDH("25519")
+      try {
+        var publicKey: ByteArray
+        var privateKey: ByteArray
+        while (true) {
+          dh.generateKeyPair()
+          publicKey = ByteArray(dh.publicKeyLength).also { dh.getPublicKey(it, 0) }
+          privateKey = ByteArray(dh.privateKeyLength).also { dh.getPrivateKey(it, 0) }
+          if (!MessageDigest.isEqual(old.publicKey, publicKey)) break
+          privateKey.fill(0)
+        }
+        try {
+          val replacement = encrypt(id, publicKey, privateKey)
+          val edit = preferences.edit().putString("identity_$id", replacement)
+          val peerEdit = if (legacy != null) {
+            val peers = context.getSharedPreferences("ipv6_voice_peers_v1", Context.MODE_PRIVATE)
+            val oldPrefix = legacy.trim().lowercase() + "|"
+            val newPrefix = scope.trim().lowercase() + "|"
+            peers.edit().also { migration ->
+              for ((key, value) in peers.all) {
+                if (key.startsWith(oldPrefix) && value is String) {
+                  val target = newPrefix + key.removePrefix(oldPrefix)
+                  if (!peers.contains(target)) migration.putString(target, value)
+                }
+              }
+            }
+          } else null
+          if (legacy != null) {
+            // Remove the legacy key in the same identity transaction while keeping
+            // its scope association for profile cleanup. Peer records are not deleted.
+            edit.remove("identity_${scopeId(legacy)}").putString("legacy_$id", legacy)
+          }
+          check(commitReplacement {
+            // Peer trust and identity persistence share the cancellation boundary:
+            // cancellation that wins before this callback leaves both scopes untouched.
+            if (peerEdit != null) check(peerEdit.commit()) { "Could not preserve trusted peers" }
+            edit.commit()
+          }) { "Could not persist replacement account identity" }
+        } finally {
+          privateKey.fill(0)
+        }
+      } finally {
+        dh.destroy()
+      }
+    } finally {
+      old.privateKey.fill(0)
+    }
+  }
 
   fun loadExisting(scope: String): DeviceIdentity? = synchronized(identityLock) {
     val id = scopeId(scope)

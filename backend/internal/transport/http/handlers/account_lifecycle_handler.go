@@ -14,13 +14,13 @@ import (
 type AccountLifecycleAPI interface {
 	Profile(ctx context.Context, principalID string) (contracts.ProfileResponse, error)
 	UsernameAvailable(ctx context.Context, username string) (bool, error)
-	ChangeUsername(ctx context.Context, principalID, grant, username string) error
+	ChangeUsername(ctx context.Context, principalID, sessionID, grant, username string) error
 	RequestDeletion(ctx context.Context, principalID, grant string) (time.Time, error)
 	DeletionStatusForCredentials(ctx context.Context, username, password string) (contracts.DeletionStatusResponse, error)
 	CancelDeletion(ctx context.Context, username, password string) error
 	ListSessions(ctx context.Context, principalID, currentSessionID string) (contracts.SessionsResponse, error)
 	RevokeSession(ctx context.Context, principalID, sessionID string) error
-	RevokeAllSessions(ctx context.Context, principalID string) error
+	RevokeAllSessions(ctx context.Context, principalID, callerSessionID string) error
 }
 
 // AccountLifecycleHandler serves the v2 profile/lifecycle contract. A nil API fails closed.
@@ -111,11 +111,11 @@ func (h *AccountLifecycleHandler) ChangeUsername(w http.ResponseWriter, r *http.
 	if !h.post(w, r, &req) {
 		return
 	}
-	pid, _, ok := h.session(w, r)
+	pid, sid, ok := h.session(w, r)
 	if !ok {
 		return
 	}
-	h.finish(w, http.StatusNoContent, nil, h.api.ChangeUsername(r.Context(), pid, req.FreshAuthGrant, req.Username))
+	h.finish(w, http.StatusNoContent, nil, h.api.ChangeUsername(r.Context(), pid, sid, req.FreshAuthGrant, req.Username))
 }
 
 func (h *AccountLifecycleHandler) RequestDeletion(w http.ResponseWriter, r *http.Request) {
@@ -179,9 +179,9 @@ func (h *AccountLifecycleHandler) LogoutAll(w http.ResponseWriter, r *http.Reque
 	if !h.post(w, r, &req) {
 		return
 	}
-	pid, _, ok := h.session(w, r)
+	pid, sid, ok := h.session(w, r)
 	if !ok {
 		return
 	}
-	h.finish(w, http.StatusNoContent, nil, h.api.RevokeAllSessions(r.Context(), pid))
+	h.finish(w, http.StatusNoContent, nil, h.api.RevokeAllSessions(r.Context(), pid, sid))
 }

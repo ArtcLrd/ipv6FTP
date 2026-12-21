@@ -1,7 +1,7 @@
 # Repository rules for code agents
 
 ## Scope and Git hygiene
-- Allowed Git commands are limited to `git status`, `git log`, and explicitly requested `git pull --ff-only`. Pull can advance the local branch; never run it automatically, create a merge commit, or rebase on divergence.
+- Allowed Git commands are limited to `git status`, `git log`, read-only `git diff`, and explicitly requested `git pull --ff-only`. Pull can advance the local branch; never run it automatically, create a merge commit, or rebase on divergence.
 - Never run `git commit` or `git push`. Do not stage/unstage files, create/switch/delete branches, reset, merge, rebase, amend, tag, or otherwise create/rewrite history or publish code. Do not bypass these restrictions through aliases, scripts, tools, APIs, or direct `.git` edits. The user handles staging, commits, and pushes.
 - Follow `.gitignore` first: normal searches must respect it; never force-add ignored files or change ignore rules to include generated files, caches, credentials, or tool scratch.
 - Inspect `git status --short` before editing; preserve unrelated user changes and keep the diff limited to the prompt.
@@ -38,11 +38,13 @@
 - Trace one affected flow end to end, reuse existing modules/patterns, and make the smallest complete change. Avoid speculative abstractions, broad refactors, unrelated formatting, or new infrastructure.
 - Handle loading, empty, error, cancellation, and cleanup behavior where the change needs them; preserve authorization, API compatibility, and resource limits.
 - Validate the changed behavior, update affected docs, and review the final diff. Report outcome, checks, limitations, pending migrations, and architectural impact concisely.
+- For multi-step features or cross-tool handoffs between Claude Code CLI and Pi/Codex, use `docs/CURRENT_TASK.md` (gitignored) as the active plan and handoff scratchpad.
 
 ## Feature verification gate (before staging or committing)
 - For every feature or bug fix, add or update tests for its acceptance criteria: verify outcomes and data/state changes, plus relevant error, boundary, or regression cases. Run the focused checks and the applicable [disposable testing workflow](docs/voice-architecture/testing-runbook.md#feature-verification-gate); a passing smoke check does not replace a feature-specific test.
 - Use the disposable Docker integration harness for backend changes and the USB device workflow for Android native or mobile-to-backend behavior. For client-only logic or UI with no native/backend impact, run focused Expo tests and typecheck and state why the live workflows do not apply. Docs-only changes need documentation checks, not live workflows.
 - Keep the database boundary above: get explicit execution authorization for the disposable target or give the operator the exact commands for a user-run check. Failures, missing feature coverage, unavailable prerequisites, and unconfirmed required runs block readiness; report what remains, then verify the final candidate before recommending staging or committing. The user alone stages and commits.
+- At the end of every feature or bug fix, always split your verification output into two lists: (1) Automated checks run/passed, and (2) Manual/Physical tests for me to run (live DB migrations, USB/Android device checks, UI spot-checks, or 'None required').
 
 ## File-scoped commands
 - From `frontend/`: `npm test -- --runTestsByPath src/path/to/file.test.ts --runInBand` for a relevant existing/new test; `npm run typecheck` for project-aware TypeScript checking.

@@ -11,7 +11,10 @@ import { Theme } from '../theme';
 
 export function AccountSetupPage() {
   const [password, setPassword] = useState('');
+  const [savedCode, setSavedCode] = useState('');
   const [codes, setCodes] = useState<string[] | null>(null);
+  const [regenerationOpen, setRegenerationOpen] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const flight = useRef(false);
@@ -33,7 +36,29 @@ export function AccountSetupPage() {
     const next = await regenerateRecoveryCodes(grant);
     assertIdentityGeneration(generation);
     setPassword('');
+    setSavedCode('');
+    setRegenerationOpen(false);
     setCodes(next);
+  });
+
+  const activate = () => run(async () => {
+    await activateSetup();
+    setAcknowledged(false);
+    setSavedCode('');
+    setPassword('');
+    setCodes(null);
+  });
+
+  const acknowledgeSavedCode = () => run(async () => {
+    const code = savedCode.trim();
+    if (!code) return;
+    const generation = currentIdentityGeneration();
+    await acknowledgeRecoveryCodes(code);
+    assertIdentityGeneration(generation);
+    setSavedCode('');
+    setAcknowledged(true);
+    await activateSetup();
+    setAcknowledged(false);
   });
 
   const confirm = () => run(async () => {
@@ -41,27 +66,54 @@ export function AccountSetupPage() {
     const generation = currentIdentityGeneration();
     await acknowledgeRecoveryCodes(codes[0]);
     assertIdentityGeneration(generation);
-    await activateSetup();
     setCodes(null);
+    setPassword('');
+    setAcknowledged(true);
+    await activateSetup();
+    setAcknowledged(false);
   });
+
+  const signOut = () => {
+    setSavedCode('');
+    setPassword('');
+    setCodes(null);
+    void logout().catch(() => undefined);
+  };
 
   return (
     <ScreenLayout scrollable contentStyle={styles.content}>
       {codes ? (
         <RecoveryCodesPanel codes={codes} onConfirmed={confirm} busy={busy} confirmLabel="Finish setup" />
+      ) : acknowledged ? (
+        <View>
+          <Text style={styles.title}>Recovery code confirmed</Text>
+          <Text style={styles.body}>Finish activating your account. Your saved recovery-code set was not replaced.</Text>
+          <GlassButton title="Finish setup" onPress={activate} disabled={busy} loading={busy} />
+        </View>
       ) : (
         <View>
           <Text style={styles.title}>Set up account recovery</Text>
-          <Text style={styles.body}>Confirm your password to generate recovery codes. Save them somewhere safe so you can recover your account if you forget your password.</Text>
-          <GlassInput label="Password" value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" placeholder="Password" />
-          <GlassButton title="Generate recovery codes" onPress={generate} disabled={!password || busy} loading={busy} />
-          <TouchableOpacity disabled={busy} onPress={() => void run(activateSetup)}>
-            <Text style={styles.link}>I already saved and confirmed my codes</Text>
+          <Text style={styles.body}>If you just reset your password, save the new set shown during recovery, then sign in and enroll this phone. Enter one unused code from that set below to confirm setup. Any unused code from the current set is accepted; confirmation does not consume it or replace the set, so that code remains available for one later recovery. If this is your first setup and no codes have been issued, generate your first set below. If you lost your set, generating a replacement invalidates the previous codes.</Text>
+          <GlassInput label="One recovery code" value={savedCode} onChangeText={setSavedCode} autoCapitalize="characters" autoCorrect={false} placeholder="Saved recovery code" />
+          <GlassButton title="Continue with saved code" onPress={acknowledgeSavedCode} disabled={savedCode.trim().length < 8 || busy} loading={busy} />
+          <TouchableOpacity testID="generateRecoveryCodesLink" disabled={busy} onPress={() => setRegenerationOpen((open) => !open)}>
+            <Text style={styles.link}>Generate or replace my recovery-code set</Text>
+          </TouchableOpacity>
+          {regenerationOpen && (
+            <View>
+              <Text style={styles.body}>Generating a new set invalidates all codes from your previous set. Use this only if you lost or are unsure about that set. Confirm your password to continue.</Text>
+              <GlassInput label="Password" value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" placeholder="Password" />
+              <GlassButton title="Generate a replacement set" onPress={generate} disabled={!password || busy} loading={busy} />
+            </View>
+          )}
+          <Text style={styles.body}>Retry activation only if this account has already acknowledged its recovery-code set.</Text>
+          <TouchableOpacity disabled={busy} onPress={activate}>
+            <Text style={styles.link}>Retry activation</Text>
           </TouchableOpacity>
         </View>
       )}
       {!!error && <Text style={styles.error} accessibilityRole="alert">{error}</Text>}
-      <TouchableOpacity disabled={busy} onPress={() => void logout().catch(() => undefined)}><Text style={styles.link}>Sign out</Text></TouchableOpacity>
+      <TouchableOpacity disabled={busy} onPress={signOut}><Text style={styles.link}>Sign out</Text></TouchableOpacity>
     </ScreenLayout>
   );
 }

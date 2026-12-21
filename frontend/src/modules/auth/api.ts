@@ -1,4 +1,5 @@
 import client from '../../core/api/client';
+import { clearConfirmedRename } from '../account/confirmedRename';
 import { storeTokens, clearTokens, markRefreshUncertain, CredentialStorageError } from '../../core/storage/secure';
 import { refreshCredentials } from '../../core/api/interceptors';
 import { useAuthStore } from './store';
@@ -63,6 +64,7 @@ async function enroll(mode: 'register' | 'resume', username: string, password: s
     onFinishDispatched: () => {
       finishDispatched = true;
       options.onFinishDispatched?.();
+      if (deadlineTimer) return; // one UI deadline per enrollment attempt
       deadlineTimer = setTimeout(() => {
         attemptController.abort();
         if (currentIdentityGeneration() === generation) {
@@ -307,6 +309,7 @@ let logoutFlight: Promise<void> | null = null;
 let pendingProfileRemoval: { scope: string; username: string } | null = null;
 let unconfirmedAccessToken: string | null = null;
 let unconfirmedSessionVersion: 1 | 2 = 1;
+let unconfirmedEverywhere = false;
 const LOCAL_STOP_DEADLINE_MS = 5000;
 
 function boundedLocalStop(stop: Promise<void>): Promise<void> {
@@ -320,14 +323,19 @@ function boundedLocalStop(stop: Promise<void>): Promise<void> {
 }
 export function canRetryServerLogout(): boolean { return unconfirmedAccessToken !== null; }
 
-async function revokeRemotely(token: string, version: 1 | 2, callID?: string | null): Promise<boolean> {
+type RevokeOutcome = 'confirmed' | 'retryable' | 'unusable';
+// An answered 401/403 means the bearer is expired or revoked; resending it cannot succeed.
+const isUnusableBearer = (error: unknown) => axios.isAxiosError(error) && (error.response?.status === 401 || error.response?.status === 403);
+
+async function revokeRemotely(token: string, version: 1 | 2, everywhere: boolean, callID?: string | null): Promise<RevokeOutcome> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const headers = { Authorization: `Bearer ${token}` };
   // The deadline also covers transports or mocks that ignore abort signals.
-  const deadline = new Promise<false>((resolve) => { timer = setTimeout(() => { controller.abort(); resolve(false); }, 5000); });
+  const deadline = new Promise<RevokeOutcome>((resolve) => { timer = setTimeout(() => { controller.abort(); resolve('retryable'); }, 5000); });
   const endCall = callID ? axios.post(`${API_BASE_URL}/api/v1/calls/${encodeURIComponent(callID)}/end`, { reason: 'session_ended' }, { timeout: 5000, signal: controller.signal, headers }).catch(() => undefined) : undefined;
-  const revoke = axios.post(`${API_BASE_URL}/api/v${version}/auth/logout`, {}, { timeout: 5000, signal: controller.signal, headers }).then(() => true, () => false);
+  const path = everywhere ? '/api/v2/auth/logout-all' : `/api/v${version}/auth/logout`;
+  const revoke = axios.post(`${API_BASE_URL}${path}`, {}, { timeout: 5000, signal: controller.signal, headers }).then((): RevokeOutcome => 'confirmed', (error): RevokeOutcome => isUnusableBearer(error) ? 'unusable' : 'retryable');
   try {
     const [confirmed] = await Promise.all([Promise.race([revoke, deadline]), Promise.race([endCall, deadline])]);
     return confirmed;
@@ -341,15 +349,19 @@ export function retryServerLogout(): Promise<void> {
   const token = unconfirmedAccessToken;
   if (!token || useAuthStore.getState().sessionStatus !== 'logout_unconfirmed') return Promise.resolve();
   const generation = currentIdentityGeneration();
-  serverLogoutRetry = revokeRemotely(token, unconfirmedSessionVersion).then((confirmed) => {
-    if (confirmed && token === unconfirmedAccessToken && generation === currentIdentityGeneration() &&
-        useAuthStore.getState().sessionStatus === 'logout_unconfirmed') dismissServerLogoutWarning();
+  serverLogoutRetry = revokeRemotely(token, unconfirmedSessionVersion, unconfirmedEverywhere).then((outcome) => {
+    if (outcome === 'retryable' || token !== unconfirmedAccessToken || generation !== currentIdentityGeneration() ||
+        useAuthStore.getState().sessionStatus !== 'logout_unconfirmed') return;
+    // An unusable bearer is not proof of revocation: keep the warning but stop offering Retry.
+    if (outcome === 'unusable') { unconfirmedAccessToken = null; unconfirmedEverywhere = false; }
+    else dismissServerLogoutWarning();
   }).finally(() => { serverLogoutRetry = null; });
   return serverLogoutRetry;
 }
 
 export function dismissServerLogoutWarning(): void {
   unconfirmedAccessToken = null;
+  unconfirmedEverywhere = false;
   useAuthStore.getState().clearAuth();
 }
 
@@ -373,10 +385,16 @@ export async function removeSignedOutProfile(): Promise<void> {
   if (profile) await logout({ scope: profile.scope, username: profile.username });
 }
 
-export function logout(removal?: { scope: string; username: string }): Promise<void> {
+/** Ends every session for the account, then signs this phone out. Device keys are kept. */
+export function logoutEverywhere(): Promise<void> {
+  return logout(undefined, true);
+}
+
+export function logout(removal?: { scope: string; username: string }, everywhere = false): Promise<void> {
   if (logoutFlight) return logoutFlight;
   if (removal) pendingProfileRemoval = removal;
   const generation = advanceIdentityGeneration();
+  clearConfirmedRename();
   useAuthStore.getState().setSessionStatus('terminating');
   const callID = useCallStore.getState().callSessionID;
   const localStop = nativeVoiceCoordinator.stopForSessionEnd();
@@ -394,21 +412,26 @@ export function logout(removal?: { scope: string; username: string }): Promise<v
   const localCleanup = Promise.allSettled([stop, clearing]);
   clearPrivateAccountState();
   logoutFlight = (async () => {
-    let confirmed = false;
+    let confirmed = false; // true only when the server confirmed revocation
+    let unusable = false; // bearer rejected (401/403): revocation unconfirmed, but a retry cannot succeed
     let hadCredentials = true;
     try {
       const tokens = await previousTokens;
-      if (tokens?.accessToken) { unconfirmedAccessToken = tokens.accessToken; unconfirmedSessionVersion = tokens.session ? 2 : 1; }
+      if (tokens?.accessToken) { unconfirmedAccessToken = tokens.accessToken; unconfirmedSessionVersion = tokens.session ? 2 : 1; unconfirmedEverywhere = everywhere; }
       else if (!tokens && !unconfirmedAccessToken) hadCredentials = false;
-      if (unconfirmedAccessToken) confirmed = await revokeRemotely(unconfirmedAccessToken, unconfirmedSessionVersion, callID);
-      if (confirmed) unconfirmedAccessToken = null;
+      if (unconfirmedAccessToken) {
+        const outcome = await revokeRemotely(unconfirmedAccessToken, unconfirmedSessionVersion, unconfirmedEverywhere, callID);
+        confirmed = outcome === 'confirmed';
+        unusable = outcome === 'unusable';
+      }
+      if (confirmed || unusable) { unconfirmedAccessToken = null; unconfirmedEverywhere = false; }
     } catch { /* Local clearing still proceeds when storage is unavailable. */ }
     const results = await localCleanup;
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
     assertIdentityGeneration(generation);
     if (failed) { useAuthStore.getState().setSessionStatus('logout_failed'); throw failed.reason; }
     if (!confirmed && (hadCredentials || removal)) useAuthStore.getState().setSessionStatus('logout_unconfirmed');
-    else { unconfirmedAccessToken = null; useAuthStore.getState().clearAuth(); }
+    else { unconfirmedAccessToken = null; unconfirmedEverywhere = false; useAuthStore.getState().clearAuth(); }
   })();
   void logoutFlight.finally(() => { logoutFlight = null; }).catch(() => undefined);
   return logoutFlight;
