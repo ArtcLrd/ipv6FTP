@@ -45,6 +45,12 @@
     },
     {
       "package": "internal/repository/accountsec",
+      "name": "TestPostgresExpiredAccountPurge",
+      "tier": "High",
+      "reason": "Verifies irreversible account purge: deadline and locking, complete erasure, rollback, retired usernames and preserved call records."
+    },
+    {
+      "package": "internal/repository/accountsec",
       "name": "TestPostgresAccountEventIsolationAndRollback",
       "tier": "High",
       "reason": "Verifies account-event isolation and transactional rollback in persistent state."

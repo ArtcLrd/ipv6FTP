@@ -86,13 +86,16 @@ type AccountLifecycleService struct {
 	repo  AccountLifecycleRepo
 	fresh FreshAuthChecker
 	now   func() time.Time
+	// acceptDeletions is true only while expired accounts are purged, so a request is never
+	// accepted with a promise the server is not keeping.
+	acceptDeletions bool
 }
 
-func NewAccountLifecycleService(repo AccountLifecycleRepo, fresh FreshAuthChecker) (*AccountLifecycleService, error) {
+func NewAccountLifecycleService(repo AccountLifecycleRepo, fresh FreshAuthChecker, acceptDeletions bool) (*AccountLifecycleService, error) {
 	if repo == nil || fresh == nil {
 		return nil, errors.New("account lifecycle needs a repository and a fresh-auth checker")
 	}
-	return &AccountLifecycleService{repo: repo, fresh: fresh, now: time.Now}, nil
+	return &AccountLifecycleService{repo: repo, fresh: fresh, now: time.Now, acceptDeletions: acceptDeletions}, nil
 }
 
 var (
@@ -177,6 +180,10 @@ func (s *AccountLifecycleService) ChangeUsername(ctx context.Context, principalI
 }
 
 func (s *AccountLifecycleService) RequestDeletion(ctx context.Context, principalID, sessionID, grant string) (time.Time, error) {
+	// Conflict, not unavailable: clients treat it as a definite refusal and keep the session.
+	if !s.acceptDeletions {
+		return time.Time{}, apiErr(contracts.CodeConflict, "Account deletion is not available")
+	}
 	version, err := s.fresh.FreshAuthVersion(ctx, principalID, grant, "delete_account")
 	if err != nil {
 		return time.Time{}, err

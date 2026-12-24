@@ -23,7 +23,7 @@ it('shows the date and cancels with the proven credentials', async () => {
   status.mockResolvedValue(pending);
   cancel.mockResolvedValue(undefined);
   const { view, onCancelled } = show();
-  await waitFor(() => expect(view.getByText(/Deletion is scheduled for/)).toBeTruthy());
+  await waitFor(() => expect(view.getByText(/permanently deleted after/)).toBeTruthy());
   fireEvent.press(view.getByText('Cancel deletion'));
   await waitFor(() => expect(onCancelled).toHaveBeenCalledTimes(1));
   expect(cancel).toHaveBeenCalledWith('alice', 'secret');

@@ -121,3 +121,19 @@ func TestNoiseEnrollmentConfig(t *testing.T) {
 		t.Error("noise key without account-security secrets accepted")
 	}
 }
+
+func TestLoadAccountPurgeSwitch(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://primary")
+	t.Setenv("JWT_SECRET", "test-secret")
+	for raw, want := range map[string]bool{"": false, "false": false, "true": true} {
+		t.Setenv("ACCOUNT_PURGE_ENABLED", raw)
+		cfg, err := Load()
+		if err != nil || cfg.AccountPurgeEnabled != want {
+			t.Fatalf("%q: %v %v", raw, cfg.AccountPurgeEnabled, err)
+		}
+	}
+	t.Setenv("ACCOUNT_PURGE_ENABLED", "yes please")
+	if _, err := Load(); err == nil {
+		t.Fatal("an unreadable activation value must stop startup")
+	}
+}

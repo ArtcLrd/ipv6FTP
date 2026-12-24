@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -93,7 +94,7 @@ func New(ctx context.Context) (*App, error) {
 	if accountSecurity == nil {
 		log.Warn("RECOVERY_PEPPER/EMAIL_PAYLOAD_KEY not set; /api/v2 recovery and account-security routes will answer unavailable")
 	}
-	accountLifecycle, err := buildAccountLifecycle(accountSecurity, pool)
+	accountLifecycle, err := buildAccountLifecycle(cfg, accountSecurity, pool)
 	if err != nil {
 		return nil, fmt.Errorf("account lifecycle init failed: %w", err)
 	}
@@ -101,10 +102,23 @@ func New(ctx context.Context) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("auth v2 init failed: %w", err)
 	}
+	purger := accountPurger(cfg, accountLifecycle, pool)
+	log.Info("expired account purge", "enabled", purger != nil)
 	workerCtx, stopWorker := context.WithCancel(context.Background())
 	workerDone := make(chan struct{})
+	var workers sync.WaitGroup
+	if purger != nil {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			runAccountPurge(workerCtx, ticker.C, purger, log)
+		}()
+	}
 	go func() {
 		defer close(workerDone)
+		defer workers.Wait()
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {

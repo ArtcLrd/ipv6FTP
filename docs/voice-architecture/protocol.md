@@ -275,4 +275,6 @@ Profile responds `{username, revision, account_state, recovery_acknowledged, nex
 
 `POST /account/deletion/status` takes `{username, password}` and returns `{state: "active"|"pending_deletion", deadline}`. It reads the state only while the credential version still matches the verified password; a concurrent password change gets the generic `forbidden`. Clients do not use their own clock to withdraw cancellation; a refused cancel is the authoritative answer.
 
+`POST /account/deletion` answers `409 conflict` and changes nothing while `ACCOUNT_PURGE_ENABLED` is off; clients keep the session. Status and cancel keep working. Purge adds no route or code. Once an account is purged, sign-in, status and cancellation answer as for an unknown account, and its usernames report unavailable and are rejected for signup and rename.
+
 `POST /auth/setup/resume` returns `403 deletion_pending` when the password is correct for an account whose deletion deadline is in the future, and issues no grant. A wrong password, unknown account or passed deadline returns the generic `forbidden`. Older clients show the response as a rejected sign-in.

@@ -41,6 +41,9 @@ type Config struct {
 	RecoveryPepper         string // at least 16 bytes
 	EmailPayloadKey        string // base64 of exactly 32 bytes
 	EmailPayloadKeyVersion int
+	// AccountPurgeEnabled turns on account deletion: accepting requests and purging accounts past
+	// their deadline. It is off until an operator has checked the backlog and database privileges.
+	AccountPurgeEnabled bool
 
 	// Device enrollment (M2). NoiseStaticKey is the server's X25519 private key (base64 of 32
 	// bytes); NoiseKeyID names it so phones can pin and rotate. Optional; needs the account-security secrets.
@@ -92,6 +95,14 @@ func Load() (Config, error) {
 		EnrollmentRotationSigner: strings.TrimSpace(os.Getenv("ENROLLMENT_ROTATION_SIGNER")),
 		EnrollmentPreviousKey:    strings.TrimSpace(os.Getenv("ENROLLMENT_PREVIOUS_KEY")),
 		EnrollmentPreviousKeyID:  strings.TrimSpace(os.Getenv("ENROLLMENT_PREVIOUS_KEY_ID")),
+	}
+	// Deletion is irreversible, so only an explicit boolean activates it and a typo stops startup.
+	if raw := strings.TrimSpace(os.Getenv("ACCOUNT_PURGE_ENABLED")); raw != "" {
+		enabled, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("ACCOUNT_PURGE_ENABLED must be true or false")
+		}
+		cfg.AccountPurgeEnabled = enabled
 	}
 	// Reject half-configured or weak secrets early; absence is allowed (feature off).
 	if cfg.V1CredentialIssuance != "staging" && cfg.V1CredentialIssuance != "upgrade_required" {

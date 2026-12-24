@@ -84,7 +84,7 @@ export function PendingDeletionModal({ username, password, onCancelled, onClose 
           <Text style={styles.title}>Account deletion pending</Text>
           <Text style={styles.body}>
             {deadline
-              ? `Deletion is scheduled for ${new Date(deadline).toLocaleString()}. Cancel it before then to keep your account.`
+              ? `This account will be permanently deleted after ${new Date(deadline).toLocaleString()}. Cancel the deletion before then to keep it.`
               : 'This account is scheduled for deletion.'}
           </Text>
           {!!error && <Text style={styles.error} accessibilityRole="alert">{error}</Text>}

@@ -752,7 +752,7 @@ func TestPostgresUsernameAvailabilityAndRegistrationRace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lifecycle, err := service.NewAccountLifecycleService(repo, integrationFreshAuth{})
+	lifecycle, err := service.NewAccountLifecycleService(repo, integrationFreshAuth{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}

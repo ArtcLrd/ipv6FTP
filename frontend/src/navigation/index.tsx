@@ -123,7 +123,7 @@ export function RootNavigator() {
     return <View style={lockedStyles.container}><View style={lockedStyles.card}>
       <Text style={lockedStyles.title}>{status === 'deletion_scheduled' ? 'Deletion scheduled' : 'Deletion unconfirmed'}</Text>
       <Text style={lockedStyles.body}>{status === 'deletion_scheduled'
-        ? `Deletion is scheduled for ${deadline ? new Date(deadline).toLocaleString() : 'a later date'}. To keep your account, sign in before then and cancel the deletion.`
+        ? `Your account will be permanently deleted after ${deadline ? new Date(deadline).toLocaleString() : 'the scheduled date'}. To keep it, sign in before then and cancel the deletion.`
         : 'The server response was lost. Sign in to check: if the deletion was scheduled, you will be offered a way to cancel it.'}</Text>
       <TouchableOpacity style={lockedStyles.button} onPress={() => useAuthStore.getState().clearAuth()}><Text style={lockedStyles.buttonText}>Sign in</Text></TouchableOpacity>
     </View></View>;

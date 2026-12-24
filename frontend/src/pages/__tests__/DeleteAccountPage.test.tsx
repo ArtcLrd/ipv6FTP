@@ -32,3 +32,12 @@ it('shows a refused password', async () => {
   fireEvent.press(view.getByText('Schedule deletion'));
   await waitFor(() => expect(view.getByText(/password could not be verified/)).toBeTruthy());
 });
+
+it('says nothing changed when the server is not accepting deletions', async () => {
+  (requestAccountDeletion as jest.Mock).mockRejectedValue({ isAxiosError: true, response: { status: 409 } });
+  const view = render(<DeleteAccountPage navigation={{ goBack: jest.fn() }} />);
+  fireEvent.changeText(view.getByPlaceholderText('Password'), 'secret');
+  fireEvent.press(view.getByText('Delete account'));
+  fireEvent.press(view.getByText('Schedule deletion'));
+  await waitFor(() => expect(view.getByText(/not available right now\. Your account has not been changed/)).toBeTruthy());
+});

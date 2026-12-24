@@ -27,6 +27,7 @@ export function DeleteAccountPage({ navigation }: any) {
     } catch (error) {
       const status = axios.isAxiosError(error) ? error.response?.status : undefined;
       if (status === 403) setError('The password could not be verified. Please try again.');
+      else if (status === 409) setError('Account deletion is not available right now. Your account has not been changed.');
       else if (status === 429) setError('Too many attempts. Wait a minute, then try again.');
       else setError('Could not schedule the deletion. Check your connection and try again.');
     } finally {
@@ -39,7 +40,7 @@ export function DeleteAccountPage({ navigation }: any) {
     <View>
       <Text style={styles.title}>Delete your account</Text>
       <Text style={styles.body}>You are signed out immediately. For 7 days you can sign in and cancel.</Text>
-      <Text style={styles.body}>After that you cannot cancel or sign in again, and nobody else can register your username or any you used before.</Text>
+      <Text style={styles.body}>After that the account is permanently deleted and cannot be recovered. Your username, and any you used before, can never be registered again.</Text>
       <GlassInput label="Password" placeholder="Password" value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" />
       {!!error && <Text style={styles.error} accessibilityRole="alert">{error}</Text>}
       <GlassButton title="Delete account" variant="destructive" onPress={() => setConfirming(true)} loading={busy} disabled={busy || !password} />
@@ -48,7 +49,7 @@ export function DeleteAccountPage({ navigation }: any) {
     <ConfirmModal
       visible={confirming}
       title="Schedule deletion?"
-      message="You will be signed out now. You can cancel for 7 days; after that the account cannot be recovered."
+      message="You will be signed out now. The account is permanently deleted after 7 days unless you cancel."
       confirmLabel="Schedule deletion"
       confirmVariant="destructive"
       onConfirm={() => void submit()}

@@ -36,8 +36,8 @@ it('signs out with the server deadline after fresh authentication', async () => 
   expect(finish).toHaveBeenCalledWith(currentIdentityGeneration(), true, statuses);
 });
 
-it('restores the session when the server rejects the request', async () => {
-  const response = { status: 403, statusText: '', headers: {}, config: {} as any, data: { error: { code: 'forbidden', message: 'no' } } };
+it.each([[403, 'forbidden'], [409, 'conflict']])('restores the session when the server rejects the request with %s', async (status, code) => {
+  const response = { status, statusText: '', headers: {}, config: {} as any, data: { error: { code, message: 'no' } } };
   jest.spyOn(axios, 'post').mockRejectedValue(new AxiosError('rejected', 'ERR_BAD_REQUEST', undefined, undefined, response));
   await expect(requestAccountDeletion('password')).rejects.toThrow('rejected');
   expect(reject).toHaveBeenCalledTimes(1);

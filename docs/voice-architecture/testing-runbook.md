@@ -47,7 +47,7 @@ sh scripts/test-integration-docker.sh
 
 The wrapper chooses a random project suffix. Leave the command running until the runner exits. It returns a nonzero status on failure and runs scoped Compose cleanup on exit, including its handled HUP/INT/TERM paths. On success, review the final selected/passed count and test output.
 
-The registry at `backend/testdata/integration-tiers.json` currently contains nine registered tests (the recorded runs above predate the later additions):
+The registry at `backend/testdata/integration-tiers.json` currently contains ten registered tests (the recorded runs above predate the later additions):
 
 | Tier | Registered test |
 | --- | --- |
@@ -59,6 +59,7 @@ The registry at `backend/testdata/integration-tiers.json` currently contains nin
 | High | `internal/repository/accountsec`: `TestPostgresLogoutAllRechecksCallerUnderAccountLock` |
 | High | `internal/repository/accountsec`: `TestPostgresRecoveryCompletionUsesTimeAfterAccountLock` (waiter-specific lock waits, later-created competing set, expiry during wait, per-device recovery marker) |
 | High | `internal/repository/accountsec`: `TestPostgresAccountDeletionRequestAndCancel` |
+| High | `internal/repository/accountsec`: `TestPostgresExpiredAccountPurge` |
 | High | `internal/transport/http/handlers`: `TestPostgresEventStreamIsolationReplayAndExpiry` |
 
 The Go runner defaults to `Critical,High` and its parser supports `-tiers Critical`, `-tiers High,Medium`, or `-tiers All`. However, the host Bash script runs `docker compose ... run ... runner` without forwarding its own arguments. **Do not append `-tiers` to the documented Bash command or imply that this wrapper supports tier overrides.** The runner's selection support is implemented, but no supported host invocation for overriding tiers is exposed by this wrapper. Updating the wrapper is a separate code change.

@@ -68,6 +68,98 @@ sh scripts/android-device.sh teardown        # removes the adb reverse
 
 Every subcommand requires an authorized USB-connected physical phone, including when `ANDROID_SERIAL` is set. Emulator, wireless and offline targets are rejected; no local app data is cleared. Offline coverage: `sh frontend/scripts/android-device.Tests.sh` (fake `adb`, Gradle wrapper, and npm; no real device or Docker). Live device runs (`check`, `module-tests` with the actual phone) are user-run; report serial, API level, and command output.
 
+## Account purge (U4)
+
+The API process permanently deletes accounts past their 7-day deletion deadline, once a minute, and accepts new deletion requests, only when `ACCOUNT_PURGE_ENABLED=true` and account deletion is configured (`RECOVERY_PEPPER` and `EMAIL_PAYLOAD_KEY` set). It is off by default. No migration is added; migrations 017–020 must already be applied. It logs whether purge is enabled at startup, then counts and errors, never usernames. Any value other than a boolean stops startup.
+
+**Activation.** Run the count and privilege checks below, then set `ACCOUNT_PURGE_ENABLED=true` on every API instance and restart.
+
+**Pausing.** With the switch off, new requests get `409` and nothing is purged. Status and cancel keep working. Deletions already scheduled stay pending (those past their deadline can no longer sign in) and are purged when it is switched on again, so treat a pause as temporary.
+
+**Backlog.** The first pass purges every account already past its deadline, including test deletions left on that database. Check first, read-only:
+
+```sql
+SELECT count(*) FROM iam.accounts WHERE deletion_deadline <= now();
+```
+
+**Privileges.** Migrations 015–020 grant nothing to `ipv6ftp_api`, so if the API runs as that role, verify what it holds:
+
+```sql
+SELECT t.name, p.priv, has_table_privilege('ipv6ftp_api', t.name, p.priv) AS granted
+  FROM unnest(ARRAY[
+         'iam.accounts','iam.principals','iam.devices','iam.auth_sessions','iam.enrollment_challenges',
+         'iam.activation_operations','iam.recovery_grants','iam.recovery_code_sets','iam.recovery_emails',
+         'iam.email_challenges','iam.email_outbox','iam.account_events','iam.account_event_sequences',
+         'iam.account_event_tickets','iam.account_audit','iam.account_outbox','iam.username_reservations',
+         'catalog.plan_assignments','communication.active_calls','communication.call_participants']) AS t(name)
+ CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS p(priv)
+ ORDER BY 1, 2;
+```
+
+The purge reads all of these; deletes from the account-owned ones; updates `iam.accounts` (row lock), `iam.devices`, `iam.principals` and `iam.username_reservations`; and inserts into `iam.username_reservations`, `iam.account_audit` and `iam.account_outbox`. A missing grant makes each purge roll back and log a warning; grant changes need their own review.
+
+**Backup restore.** A restored backup can bring back purged accounts, lose retirements, forget deletion requests, and revive requests the user has since cancelled. Only the source database records what changed after the backup. **Serve a restored database only with a final export that covers everything up to the recovery cutoff; otherwise keep the API offline.** Periodic exports cannot prove that, and nothing else records these changes yet: if the source database is lost or unreadable, completeness cannot be verified.
+
+1. Stop every API instance and anything else that writes to the source. Record the time: this is the cutoff.
+2. From the source, take one consistent snapshot (`psql -v ON_ERROR_STOP=1`). The files hold usernames, so restrict access to them.
+
+```
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+\copy (SELECT DISTINCT principal_id FROM iam.account_audit WHERE operation = 'account_purged') TO 'purged.csv' CSV
+\copy (SELECT canonical FROM iam.username_reservations WHERE kind = 'retired') TO 'retired.csv' CSV
+\copy (SELECT principal_id, deletion_requested_at, deletion_deadline FROM iam.accounts WHERE deletion_deadline IS NOT NULL) TO 'pending.csv' CSV
+\copy (SELECT now() AS taken_at, (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()) AS other_sessions, (SELECT count(DISTINCT principal_id) FROM iam.account_audit WHERE operation = 'account_purged') AS purged, (SELECT count(*) FROM iam.username_reservations WHERE kind = 'retired') AS retired, (SELECT count(*) FROM iam.accounts WHERE deletion_deadline IS NOT NULL) AS pending) TO 'manifest.csv' CSV HEADER
+COMMIT;
+```
+
+3. Accept the export only if `taken_at` is after the cutoff, `other_sessions` is 0 (or each is accounted for as unable to write) and every command succeeded.
+4. On the restored database, unreachable by clients and with purge off, load it. Compare the three counts with the manifest and `ROLLBACK` if any differs.
+
+```sql
+BEGIN;
+CREATE TEMP TABLE purged(principal_id uuid PRIMARY KEY);
+CREATE TEMP TABLE retired(canonical text PRIMARY KEY);
+CREATE TEMP TABLE pending(principal_id uuid PRIMARY KEY, requested timestamptz, deadline timestamptz);
+\copy purged FROM 'purged.csv' CSV
+\copy retired FROM 'retired.csv' CSV
+\copy pending FROM 'pending.csv' CSV
+SELECT (SELECT count(*) FROM purged) AS purged, (SELECT count(*) FROM retired) AS retired, (SELECT count(*) FROM pending) AS pending;
+INSERT INTO iam.username_reservations(canonical, principal_id, kind)
+  SELECT canonical, NULL, 'retired' FROM retired
+  ON CONFLICT (canonical) DO UPDATE SET kind = 'retired', principal_id = NULL;
+-- Cancelled after the backup.
+UPDATE iam.accounts SET deletion_requested_at = NULL, deletion_deadline = NULL
+  WHERE deletion_deadline IS NOT NULL
+    AND principal_id NOT IN (SELECT principal_id FROM pending UNION SELECT principal_id FROM purged);
+-- Requested after the backup: restore the dates.
+UPDATE iam.accounts a SET deletion_requested_at = p.requested, deletion_deadline = p.deadline
+  FROM pending p WHERE a.principal_id = p.principal_id;
+-- Purged after the backup: expire them for the worker.
+UPDATE iam.accounts SET deletion_requested_at = now() - interval '8 days', deletion_deadline = now() - interval '1 second'
+  WHERE principal_id IN (SELECT principal_id FROM purged);
+-- End all authorization, for every account. A request cancelled after the backup, a sign-out or
+-- a password change leaves no trace in the export, yet each one had revoked access.
+UPDATE iam.auth_sessions SET revoked_at = GREATEST(now(), issued_at) WHERE revoked_at IS NULL;
+UPDATE iam.accounts SET credential_version = credential_version + 1;
+UPDATE iam.recovery_grants SET revoked_at = now() WHERE used_at IS NULL AND revoked_at IS NULL;
+DELETE FROM iam.account_event_tickets;
+DELETE FROM iam.enrollment_challenges;
+DELETE FROM iam.email_challenges;
+COMMIT;
+```
+
+5. Start with an empty Redis. Enable purge, still unreachable by clients, until all three checks return zero; only then open traffic. Everyone must sign in again.
+
+```sql
+SELECT count(*) FROM iam.accounts WHERE deletion_deadline <= now();
+SELECT count(*) FROM iam.auth_sessions WHERE revoked_at IS NULL;
+SELECT count(*) FROM iam.accounts a JOIN iam.username_reservations r ON r.canonical = lower(a.username) AND r.kind = 'retired';
+```
+
+The checks only confirm that the export was applied; completeness comes from steps 1–3. Passwords and recovery codes still revert to their backup values: a password changed since then works again, as does a recovery code used or replaced since then. Nothing here can detect that; tell affected users to change them. Other changes lost with the backup are also not recovered. The SQL was drilled on 2026-12-25 on a throwaway PostgreSQL 18.4 with synthetic accounts: the export, load and checks ran as written, a session revoked after the backup was live on the raw restore, and every restored session and refresh token was rejected afterwards. Not drilled: a real database, its roles and privileges, data volume, Redis, or stopping real writers.
+
+**Rollback.** Pausing or rolling back the build stops further purges; it cannot restore purged accounts. Only a database backup can.
+
 ## Target New Flow (To Be Implemented)
 
 Deploy compatible PostgreSQL schema and Go services first, then the Expo client. Production signaling requires HTTPS/WSS and reachable IPv6 UDP rendezvous. The relay is deferred. Use the [SQL review files](../../sql/migrations/) for prerequisites, privileges, rollout, verification and recovery. Apply migrations only on the separately approved target.

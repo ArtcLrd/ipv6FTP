@@ -1,11 +1,14 @@
 package bootstrap
 
 import (
+	"context"
 	"crypto/ecdh"
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -42,11 +45,11 @@ func buildAccountSecurity(cfg config.Config, pool *pgxpool.Pool) (handlers.Accou
 // buildAccountLifecycle wires the profile, deletion and session service. It needs the
 // account-security service for fresh-authentication grants, so it is disabled (untyped
 // nil, routes answer "unavailable") whenever account security is.
-func buildAccountLifecycle(security handlers.AccountSecurityAPI, pool *pgxpool.Pool) (handlers.AccountLifecycleAPI, error) {
+func buildAccountLifecycle(cfg config.Config, security handlers.AccountSecurityAPI, pool *pgxpool.Pool) (handlers.AccountLifecycleAPI, error) {
 	if security == nil {
 		return nil, nil
 	}
-	svc, err := service.NewAccountLifecycleService(accountsec.New(pool), security)
+	svc, err := service.NewAccountLifecycleService(accountsec.New(pool), security, cfg.AccountPurgeEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -106,4 +109,45 @@ func buildAuthV2(cfg config.Config, pool *pgxpool.Pool, identity repository.Iden
 		return nil, err
 	}
 	return svc, nil
+}
+
+// accountPurgeBatch bounds the accounts deleted on each pass and accountPurgeBudget its duration,
+// so a pass ends before the next tick.
+const (
+	accountPurgeBatch  = 100
+	accountPurgeBudget = 45 * time.Second
+)
+
+type expiredAccountPurger interface {
+	PurgeExpired(ctx context.Context, limit int) (int, error)
+}
+
+// runAccountPurge purges on each tick until ctx ends, apart from the other cleanup work so a slow
+// pass cannot delay it.
+func runAccountPurge(ctx context.Context, ticks <-chan time.Time, purger expiredAccountPurger, log *slog.Logger) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+			passCtx, cancel := context.WithTimeout(ctx, accountPurgeBudget)
+			purged, err := purger.PurgeExpired(passCtx, accountPurgeBatch)
+			cancel()
+			if purged > 0 {
+				log.Info("purged expired accounts", "count", purged)
+			}
+			if err != nil && ctx.Err() == nil {
+				log.Warn("expired account purge failed", "error", err)
+			}
+		}
+	}
+}
+
+// accountPurger returns nil when permanent deletion must not run: account deletion is not
+// configured, or an operator has not activated the purge.
+func accountPurger(cfg config.Config, lifecycle handlers.AccountLifecycleAPI, pool *pgxpool.Pool) *accountsec.Repo {
+	if lifecycle == nil || !cfg.AccountPurgeEnabled {
+		return nil
+	}
+	return accountsec.New(pool)
 }

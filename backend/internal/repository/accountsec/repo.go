@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,7 +22,13 @@ import (
 )
 
 // Repo implements service.AccountSecurityRepo.
-type Repo struct{ pool *pgxpool.Pool }
+type Repo struct {
+	pool *pgxpool.Pool
+
+	// purgeAfter is the last account the purge attempted; nil starts from the oldest.
+	purgeMu    sync.Mutex
+	purgeAfter *expiredDeletion
+}
 
 var _ service.AccountSecurityRepo = (*Repo)(nil)
 

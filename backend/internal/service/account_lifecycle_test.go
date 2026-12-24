@@ -220,7 +220,7 @@ func lifeFixture(t *testing.T) (*AccountLifecycleService, *fakeLifeRepo, *time.T
 	repo := newFakeLife()
 	repo.accts["p1"] = &lifeAcct{username: "alice", hash: hash}
 	repo.accts["p2"] = &lifeAcct{username: "bob", hash: hash}
-	svc, err := NewAccountLifecycleService(repo, fakeFresh{})
+	svc, err := NewAccountLifecycleService(repo, fakeFresh{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,3 +487,11 @@ func TestRevokeAllSessionsRejectsStaleCallerAndSparesReplacement(t *testing.T) {
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+func TestDeletionIsRefusedWhilePurgeIsOff(t *testing.T) {
+	// A nil repository and fresh-auth checker would panic if the refusal reached either.
+	svc := &AccountLifecycleService{}
+	if _, err := svc.RequestDeletion(context.Background(), "p1", "s-p1", "ok"); errCode(err) != contracts.CodeConflict {
+		t.Fatalf("want conflict, got %v", err)
+	}
+}
