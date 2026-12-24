@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "tests": [
+    {
+      "package": "internal/repository/accountsec",
+      "name": "TestPostgresRegisteredEnrollment",
+      "tier": "Critical",
+      "reason": "Protects credential enrollment, session issuance, and concurrent account-security state transitions."
+    },
+    {
+      "package": "internal/repository/accountsec",
+      "name": "TestPostgresAccountRecoveryAtomicity",
+      "tier": "High",
+      "reason": "Verifies saved-code grant rollback and atomic recovery completion, including concurrent grant use."
+    },
+    {
+      "package": "internal/repository/accountsec",
+      "name": "TestPostgresUsernameAvailabilityAndRegistrationRace",
+      "tier": "High",
+      "reason": "Checks advisory username availability and authoritative registration/claim conflict handling."
+    },
+    {
+      "package": "internal/repository/accountsec",
+      "name": "TestPostgresProfileAndSessionLifecycle",
+      "tier": "High",
+      "reason": "Verifies rename reservation, cooldown, concurrent claim, in-transaction authorization and logout-all revocation."
+    },
+    {
+      "package": "internal/repository/accountsec",
+      "name": "TestPostgresLogoutAllRechecksCallerUnderAccountLock",
+      "tier": "High",
+      "reason": "Verifies a stale caller cannot revoke a replacement session during logout-all."
+    },
+    {
+      "package": "internal/repository/accountsec",
+      "name": "TestPostgresRecoveryCompletionUsesTimeAfterAccountLock",
+      "tier": "High",
+      "reason": "Verifies recovery completion expiry and ordering after the account lock, the read-only grant preflight and recovery-only revoked-key code."
+    },
+    {
+      "package": "internal/repository/accountsec",
+      "name": "TestPostgresAccountDeletionRequestAndCancel",
+      "tier": "High",
+      "reason": "Verifies deletion revokes authorization, in-lock cancellation checks, recovery while pending and the deadline boundary."
+    },
+    {
+      "package": "internal/repository/accountsec",
+      "name": "TestPostgresAccountEventIsolationAndRollback",
+      "tier": "High",
+      "reason": "Verifies account-event isolation and transactional rollback in persistent state."
+    },
+    {
+      "package": "internal/transport/http/handlers",
+      "name": "TestPostgresEventStreamIsolationReplayAndExpiry",
+      "tier": "High",
+      "reason": "Verifies authenticated event-stream isolation, replay, and ticket expiry across accounts."
+    }
+  ]
+}
