@@ -21,7 +21,7 @@ export const UsernameAvailabilityResponseSchema = z.object({ available: z.boolea
 export const ERROR_CODES = [
   'validation_failed', 'access_expired', 'session_invalid', 'forbidden', 'restricted', 'not_found',
   'conflict', 'operation_conflict', 'pending_operation', 'quota_exhausted', 'rate_limited',
-  'unavailable', 'upgrade_required',
+  'unavailable', 'upgrade_required', 'deletion_pending',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -62,7 +62,13 @@ export const EmailVerifyRequestSchema = z.object({ challenge_id: uuid, code: z.s
 export const UsernameChangeRequestSchema = z.object({ fresh_auth_grant: grant, username: newUsername }).strict();
 export const DeletionRequestSchema = z.object({ fresh_auth_grant: grant, confirm: z.literal(true) }).strict();
 
+export const DeletionCredentialsSchema = z.object({ username: z.string().min(1).max(64), password: z.string().min(1) }).strict();
+
 // ---- responses ----
+export const DeletionStatusResponseSchema = z.object({
+  state: z.enum(['active', 'pending_deletion']),
+  deadline: z.string().datetime({ offset: true }).nullable(),
+}).strict();
 const recoveryCode = z.string().min(16).max(64);
 export const RecoveryBeginResponseSchema = z.object({ recovery_id: z.string().min(16).max(512) }).strict();
 export const RecoveryProveResponseSchema = z.object({ recovery_grant: grant }).strict();

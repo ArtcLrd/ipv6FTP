@@ -5,7 +5,7 @@ import {
   RecoveryBeginRequestSchema, RecoveryBeginResponseSchema, RecoveryCodesResponseSchema,
   RecoveryCompleteRequestSchema, RecoveryCompleteResponseSchema,
   RecoveryProveRequestSchema, RecoveryProveResponseSchema, RecoveryCodesRequestSchema, FRESH_AUTH_OPERATIONS,
-  RecoveryAckRequestSchema, ProfileResponseSchema, SessionsResponseSchema, UsernameChangeRequestSchema,
+  RecoveryAckRequestSchema, DeletionCredentialsSchema, DeletionStatusResponseSchema, ProfileResponseSchema, SessionsResponseSchema, UsernameChangeRequestSchema,
 } from '../../core/api/contractsV2';
 import type { z } from 'zod';
 
@@ -58,6 +58,18 @@ export async function proveRecovery(input: z.input<typeof RecoveryProveRequestSc
 export async function completeRecovery(input: z.input<typeof RecoveryCompleteRequestSchema>): Promise<string[]> {
   const body = RecoveryCompleteRequestSchema.parse(input);
   return (await post('/recovery/complete', body, RecoveryCompleteResponseSchema, true)).recovery_codes;
+}
+
+// ---- pending deletion (signed out; the password is the proof) ----
+
+export async function getDeletionStatus(username: string, password: string) {
+  const body = DeletionCredentialsSchema.parse({ username, password });
+  return post('/account/deletion/status', body, DeletionStatusResponseSchema, true);
+}
+
+export async function cancelDeletion(username: string, password: string): Promise<void> {
+  const body = DeletionCredentialsSchema.parse({ username, password });
+  await client.post(`${V2}/account/deletion/cancel`, body, { public: true });
 }
 
 // ---- authenticated account security ----

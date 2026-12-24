@@ -229,6 +229,13 @@ func (s *AuthV2Service) BeginRegistered(ctx context.Context, username, password 
 func (s *AuthV2Service) ResumeSetup(ctx context.Context, username, password string) (contracts.SetupGrantResponse, error) {
 	denied := apiErr(contracts.CodeForbidden, "Authentication failed")
 	pid, hash, binding, err := s.repo.FindEnrollmentLogin(ctx, username)
+	// A pending deletion is disclosed only to a caller who proves the password, and never yields a grant.
+	if errors.Is(err, ErrPendingDeletion) {
+		if !checkPasswordCredential(hash, password) {
+			return contracts.SetupGrantResponse{}, denied
+		}
+		return contracts.SetupGrantResponse{}, apiErr(contracts.CodeDeletionPending, "Account deletion is pending")
+	}
 	if err != nil {
 		if errors.Is(err, ErrAccountNotFound) {
 			checkPasswordCredential(dummyPasswordHash(), password)

@@ -79,7 +79,11 @@ func (f *fakeEnrollRepo) FindEnrollmentLogin(_ context.Context, username string)
 		return "", "", EnrollmentBinding{}, ErrAccountNotFound
 	}
 	a := f.accts[pid]
-	return pid, a.hash, EnrollmentBinding{CredentialVersion: a.version, Generation: a.generation}, nil
+	var err error
+	if a.pending {
+		err = ErrPendingDeletion
+	}
+	return pid, a.hash, EnrollmentBinding{CredentialVersion: a.version, Generation: a.generation}, err
 }
 func (f *fakeEnrollRepo) GetCredential(_ context.Context, pid string) (AccountCredential, error) {
 	a, ok := f.accts[pid]
@@ -756,5 +760,21 @@ func TestRevokedDeviceKeyCodeIsLimitedToRecoveryResetAccounts(t *testing.T) {
 	}
 	if len(acct.sessions) != 0 {
 		t.Fatal("rejected enrollment created a session")
+	}
+}
+
+func TestResumeSetupDisclosesPendingDeletionOnlyWithTheCorrectPassword(t *testing.T) {
+	fx := newV2(t)
+	_, pid := fx.register(t)
+	fx.repo.accts[pid].pending = true
+	ctx := context.Background()
+	g, err := fx.svc.ResumeSetup(ctx, "alice_01", goodPassword)
+	if errCode(err) != contracts.CodeDeletionPending || g.SetupGrant != "" {
+		t.Fatalf("correct password: %v %+v", err, g)
+	}
+	_, wrong := fx.svc.ResumeSetup(ctx, "alice_01", "wrong password here!")
+	_, unknown := fx.svc.ResumeSetup(ctx, "nobody_here", goodPassword)
+	if errCode(wrong) != contracts.CodeForbidden || errCode(unknown) != contracts.CodeForbidden || wrong.Error() != unknown.Error() {
+		t.Fatalf("pending deletion leaked without the password: %v / %v", wrong, unknown)
 	}
 }

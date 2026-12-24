@@ -15,7 +15,7 @@ type AccountLifecycleAPI interface {
 	Profile(ctx context.Context, principalID string) (contracts.ProfileResponse, error)
 	UsernameAvailable(ctx context.Context, username string) (bool, error)
 	ChangeUsername(ctx context.Context, principalID, sessionID, grant, username string) error
-	RequestDeletion(ctx context.Context, principalID, grant string) (time.Time, error)
+	RequestDeletion(ctx context.Context, principalID, sessionID, grant string) (time.Time, error)
 	DeletionStatusForCredentials(ctx context.Context, username, password string) (contracts.DeletionStatusResponse, error)
 	CancelDeletion(ctx context.Context, username, password string) error
 	ListSessions(ctx context.Context, principalID, currentSessionID string) (contracts.SessionsResponse, error)
@@ -123,11 +123,11 @@ func (h *AccountLifecycleHandler) RequestDeletion(w http.ResponseWriter, r *http
 	if !h.post(w, r, &req) {
 		return
 	}
-	pid, _, ok := h.session(w, r)
+	pid, sid, ok := h.session(w, r)
 	if !ok {
 		return
 	}
-	deadline, err := h.api.RequestDeletion(r.Context(), pid, req.FreshAuthGrant)
+	deadline, err := h.api.RequestDeletion(r.Context(), pid, sid, req.FreshAuthGrant)
 	d := deadline.UTC().Format(time.RFC3339)
 	h.finish(w, http.StatusOK, contracts.DeletionStatusResponse{State: "pending_deletion", Deadline: &d}, err)
 }

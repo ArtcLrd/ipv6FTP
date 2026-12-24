@@ -49,12 +49,21 @@ type AccountLifecycleRepo interface {
 	// accountpolicy.ErrUsernameCooldown, ErrUsernameTaken, ErrUsernameUnchanged,
 	// ErrPendingDeletion, ErrStaleCredential or ErrSessionNotActive without modifying anything.
 	ChangeUsername(ctx context.Context, principalID, sessionID, newCanonical string, credentialVersion int, now time.Time) error
-	// RequestDeletion is idempotent: a second call returns the original deadline. It revokes every session.
-	RequestDeletion(ctx context.Context, principalID string, now time.Time) (time.Time, error)
-	// CancelDeletion returns ErrNotPendingDeletion or ErrDeletionExpired when it cannot win.
-	CancelDeletion(ctx context.Context, principalID string, now time.Time) error
-	// FindAccountForLogin returns the account id and password hash for a current username.
-	FindAccountForLogin(ctx context.Context, username string) (principalID, passwordHash string, err error)
+	// RequestDeletion starts the deletion window and revokes every session. Under the account lock it
+	// requires the calling session to still be live and the credential version to match the fresh-auth
+	// grant (ErrSessionNotActive / ErrStaleCredential otherwise). An existing deadline is never moved.
+	// The deadline is taken from the database clock after the lock.
+	RequestDeletion(ctx context.Context, principalID, sessionID string, credentialVersion int) (time.Time, error)
+	// CancelDeletion applies only while the credential version still matches the one the password was
+	// verified against (ErrStaleCredential) and the database clock, read after the account lock, is
+	// before the deadline. It returns ErrNotPendingDeletion or ErrDeletionExpired when it cannot win.
+	CancelDeletion(ctx context.Context, principalID string, credentialVersion int) error
+	// FindAccountForLogin returns the account id, password hash and credential version for a current username.
+	FindAccountForLogin(ctx context.Context, username string) (principalID, passwordHash string, credentialVersion int, err error)
+	// DeletionDeadline returns the pending deadline, or nil for an active account. It reads only while
+	// the credential version still matches the verified one (ErrStaleCredential otherwise), so a
+	// superseded password learns nothing about later state.
+	DeletionDeadline(ctx context.Context, principalID string, credentialVersion int) (*time.Time, error)
 
 	ListSessions(ctx context.Context, principalID string, limit int) ([]SessionInfo, error)
 	// RevokeSession reports false when the session does not exist or belongs to someone else.
@@ -167,33 +176,21 @@ func (s *AccountLifecycleService) ChangeUsername(ctx context.Context, principalI
 	return lifecycleUnavailable()
 }
 
-func (s *AccountLifecycleService) RequestDeletion(ctx context.Context, principalID, grant string) (time.Time, error) {
-	if err := s.fresh.RequireFreshAuth(ctx, principalID, grant, "delete_account"); err != nil {
+func (s *AccountLifecycleService) RequestDeletion(ctx context.Context, principalID, sessionID, grant string) (time.Time, error) {
+	version, err := s.fresh.FreshAuthVersion(ctx, principalID, grant, "delete_account")
+	if err != nil {
 		return time.Time{}, err
 	}
-	deadline, err := s.repo.RequestDeletion(ctx, principalID, s.now())
-	if errors.Is(err, ErrAccountNotFound) {
+	deadline, err := s.repo.RequestDeletion(ctx, principalID, sessionID, version)
+	switch {
+	case err == nil:
+		return deadline, nil
+	case errors.Is(err, ErrStaleCredential):
+		return time.Time{}, apiErr(contracts.CodeForbidden, "Fresh authentication required")
+	case errors.Is(err, ErrAccountNotFound), errors.Is(err, ErrSessionNotActive):
 		return time.Time{}, apiErr(contracts.CodeSessionInvalid, "Sign in required")
 	}
-	if err != nil {
-		return time.Time{}, lifecycleUnavailable()
-	}
-	return deadline, nil
-}
-
-func (s *AccountLifecycleService) DeletionStatus(ctx context.Context, principalID string) (contracts.DeletionStatusResponse, error) {
-	p, err := s.repo.GetProfile(ctx, principalID)
-	if errors.Is(err, ErrAccountNotFound) {
-		return contracts.DeletionStatusResponse{}, apiErr(contracts.CodeSessionInvalid, "Sign in required")
-	}
-	if err != nil {
-		return contracts.DeletionStatusResponse{}, lifecycleUnavailable()
-	}
-	if p.DeletionDeadline == nil {
-		return contracts.DeletionStatusResponse{State: "active"}, nil
-	}
-	d := rfc3339(*p.DeletionDeadline)
-	return contracts.DeletionStatusResponse{State: "pending_deletion", Deadline: &d}, nil
+	return time.Time{}, lifecycleUnavailable()
 }
 
 // CancelDeletion needs no session (they were revoked). It proves the password directly and
@@ -201,7 +198,7 @@ func (s *AccountLifecycleService) DeletionStatus(ctx context.Context, principalI
 // the account only; the caller must sign in again to obtain new authorization.
 func (s *AccountLifecycleService) CancelDeletion(ctx context.Context, username, password string) error {
 	denied := apiErr(contracts.CodeForbidden, "Could not cancel deletion")
-	pid, hash, err := s.repo.FindAccountForLogin(ctx, username)
+	pid, hash, version, err := s.repo.FindAccountForLogin(ctx, username)
 	if err != nil {
 		if errors.Is(err, ErrAccountNotFound) {
 			// Burn comparable work so timing does not reveal whether the account exists.
@@ -213,11 +210,11 @@ func (s *AccountLifecycleService) CancelDeletion(ctx context.Context, username, 
 	if !checkPasswordCredential(hash, password) {
 		return denied
 	}
-	err = s.repo.CancelDeletion(ctx, pid, s.now())
+	err = s.repo.CancelDeletion(ctx, pid, version)
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, ErrNotPendingDeletion), errors.Is(err, ErrDeletionExpired), errors.Is(err, ErrAccountNotFound):
+	case errors.Is(err, ErrNotPendingDeletion), errors.Is(err, ErrDeletionExpired), errors.Is(err, ErrStaleCredential), errors.Is(err, ErrAccountNotFound):
 		return denied
 	}
 	return lifecycleUnavailable()
@@ -227,7 +224,7 @@ func (s *AccountLifecycleService) CancelDeletion(ctx context.Context, username, 
 // deletion request. Failures are as generic as CancelDeletion's.
 func (s *AccountLifecycleService) DeletionStatusForCredentials(ctx context.Context, username, password string) (contracts.DeletionStatusResponse, error) {
 	denied := apiErr(contracts.CodeForbidden, "Could not read deletion status")
-	pid, hash, err := s.repo.FindAccountForLogin(ctx, username)
+	pid, hash, version, err := s.repo.FindAccountForLogin(ctx, username)
 	if err != nil {
 		if errors.Is(err, ErrAccountNotFound) {
 			checkPasswordCredential(dummyPasswordHash(), password)
@@ -238,7 +235,17 @@ func (s *AccountLifecycleService) DeletionStatusForCredentials(ctx context.Conte
 	if !checkPasswordCredential(hash, password) {
 		return contracts.DeletionStatusResponse{}, denied
 	}
-	return s.DeletionStatus(ctx, pid)
+	deadline, err := s.repo.DeletionDeadline(ctx, pid, version)
+	switch {
+	case errors.Is(err, ErrStaleCredential):
+		return contracts.DeletionStatusResponse{}, denied
+	case err != nil:
+		return contracts.DeletionStatusResponse{}, lifecycleUnavailable()
+	case deadline == nil:
+		return contracts.DeletionStatusResponse{State: "active"}, nil
+	}
+	d := rfc3339(*deadline)
+	return contracts.DeletionStatusResponse{State: "pending_deletion", Deadline: &d}, nil
 }
 
 const maxListedSessions = 50

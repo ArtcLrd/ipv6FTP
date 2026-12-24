@@ -13,6 +13,10 @@ import { logger } from '../../core/logger/logger';
 
 jest.mock('../../modules/auth/hooks', () => ({ useLogin: jest.fn() }));
 jest.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+jest.mock('../../components/PendingDeletionModal', () => {
+  const { Text } = require('react-native');
+  return { PendingDeletionModal: ({ username, onCancelled }: any) => <Text onPress={onCancelled}>pending deletion for {username}</Text> };
+});
 jest.mock('../../components/GridBackground', () => ({ GridBackground: ({ children }: any) => children }));
 
 describe('LoginPage', () => {
@@ -147,6 +151,25 @@ describe('LoginPage', () => {
     fireEvent.press(view.getByText('Create an account'));
     expect(navigation.navigate).toHaveBeenCalledWith('Register', { username: '' });
     expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it('offers cancellation only for a pending deletion and then signs in again', async () => {
+    let onError: ((error: unknown) => void) | undefined;
+    mutate.mockImplementation((_variables, callbacks) => { onError = callbacks.onError; });
+    const view = render(<LoginPage navigation={navigation} />);
+    fireEvent.changeText(view.getByPlaceholderText('Username'), 'alice');
+    fireEvent.press(view.getByText('Continue to sign in'));
+    await waitFor(() => expect(view.getByPlaceholderText('Password')).toBeTruthy());
+    fireEvent.changeText(view.getByPlaceholderText('Password'), 'password');
+    fireEvent.press(view.getByText('Sign In'));
+    act(() => onError!(new AppError('Authentication failed', 'auth', 'FORBIDDEN')));
+    expect(view.queryByText(/pending deletion for/)).toBeNull();
+
+    fireEvent.press(view.getByText('Sign In'));
+    act(() => onError!(new AppError('pending', 'auth', 'deletion_pending')));
+    fireEvent.press(view.getByText('pending deletion for alice'));
+    expect(mutate).toHaveBeenCalledTimes(3);
+    expect(mutate.mock.calls[2][0]).toEqual(expect.objectContaining({ username: 'alice', password: 'password' }));
   });
 
   it('does not send a handled sign-in failure to the error console', async () => {

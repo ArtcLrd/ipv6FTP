@@ -178,6 +178,7 @@ Use the existing modular backend, PostgreSQL authority, Redis transient coordina
 | D03 | Allow username changes; no separate display name initially. Stable account IDs, keys, contacts and trust survive renaming. |
 | D04 | Reserve previous usernames to their original account while it exists. Only the current username works for login/discovery; no public alias redirect. |
 | D05 | Seven-day registered-account deletion cancellation window. Revoke authorization immediately; cancellation requires fresh authentication and newly authorized sessions. |
+| U4 (2026-12-24) | A correct password at sign-in during the window offers cancellation. A forgotten password is reset by saved code, then cancellation uses the new password. The later purge keeps an anonymous principal placeholder so call records and minimal audit rows stay valid. |
 | D06 | Permanently retire every username used by a permanently deleted account, retaining minimal availability-blocking records. |
 | D07 | Unlimited registered direct-IPv6 duration. Security, concurrency, lease, key and abuse limits remain. Preserve guest usage through conversion; a mixed call remains bounded by its guest participant. |
 | D08 | Explicit logout/local profile removal before another account logs in. Support shared/resold devices without requiring the previous owner's password. |

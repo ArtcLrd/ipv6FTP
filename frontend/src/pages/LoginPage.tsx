@@ -3,7 +3,8 @@ import { Alert, BackHandler } from 'react-native';
 import { readRetainedProfile } from '../core/storage/secure';
 import { removeSignedOutProfile } from '../modules/auth/api';
 import { useLogin } from "../modules/auth/hooks";
-import { getApiErrorMessage } from "../core/api/appErrors";
+import { getApiErrorMessage, normalizeError } from "../core/api/appErrors";
+import { PendingDeletionModal } from '../components/PendingDeletionModal';
 import { logger } from "../core/logger/logger";
 import { LoginPageView, LoginPageViewRef } from "./LoginPageView";
 import { useAuthStore } from '../modules/auth/store';
@@ -15,6 +16,7 @@ export function LoginPage({ navigation, route }: any) {
   const [hasRetainedProfile, setHasRetainedProfile] = useState(false);
   const [finishPending, setFinishPending] = useState(false);
   const [attemptPending, setAttemptPending] = useState(false);
+  const [deletionPending, setDeletionPending] = useState(false);
   const attempt = useRef(0);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => { void readRetainedProfile().then((profile) => setHasRetainedProfile(!!profile)).catch(() => setHasRetainedProfile(true)); }, []);
@@ -73,7 +75,8 @@ export function LoginPage({ navigation, route }: any) {
           setAttemptPending(false);
           controller.current = null;
           logger.debug("Sign in attempt failed");
-          viewRef.current?.triggerShake();
+          if (normalizeError(error).code === 'deletion_pending') setDeletionPending(true);
+          else viewRef.current?.triggerShake();
         },
       }
     );
@@ -111,6 +114,13 @@ export function LoginPage({ navigation, route }: any) {
     : null;
 
   return (
+    <>
+    {deletionPending && <PendingDeletionModal
+      username={username.trim()}
+      password={password}
+      onCancelled={() => { setDeletionPending(false); handleLogin(); }}
+      onClose={() => { setDeletionPending(false); cancelLogin(); }}
+    />}
     <LoginPageView
       ref={viewRef}
       username={username}
@@ -134,5 +144,6 @@ export function LoginPage({ navigation, route }: any) {
         { text: 'Remove profile', style: 'destructive', onPress: () => { void tryRemoveProfile(); } },
       ]) : undefined}
     />
+    </>
   );
 }

@@ -105,6 +105,17 @@ export function SettingsPage() {
               </View>
               <Ionicons name="chevron-forward" size={18} color={Theme.colors.textSecondary} />
             </TouchableOpacity>
+            <View style={styles.settingDivider} />
+            <TouchableOpacity style={styles.settingItem} onPress={() => navigation.navigate('DeleteAccount')} accessibilityRole="button">
+              <View style={styles.settingItemLeft}>
+                <Ionicons name="trash-outline" size={20} color={Theme.colors.danger} style={styles.settingIcon} />
+                <View style={styles.settingItemDetails}>
+                  <Text style={styles.settingLabel}>Delete account</Text>
+                  <Text style={styles.settingSub}>7 days to change your mind</Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={Theme.colors.textSecondary} />
+            </TouchableOpacity>
           </NeuCard>
         </>
       )}

@@ -31,8 +31,9 @@ func (f *fakeLifeAPI) ChangeUsername(_ context.Context, pid, sid, g, u string) e
 	f.rec("rename:" + pid + ":" + sid + ":" + g + ":" + u)
 	return f.err
 }
-func (f *fakeLifeAPI) RequestDeletion(_ context.Context, pid, g string) (time.Time, error) {
+func (f *fakeLifeAPI) RequestDeletion(_ context.Context, pid, sid, g string) (time.Time, error) {
 	f.rec("delete:" + pid + ":" + g)
+	f.lastSID = sid
 	return time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC), f.err
 }
 func (f *fakeLifeAPI) DeletionStatusForCredentials(_ context.Context, u, p string) (contracts.DeletionStatusResponse, error) {

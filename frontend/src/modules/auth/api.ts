@@ -2,7 +2,7 @@ import client from '../../core/api/client';
 import { clearConfirmedRename } from '../account/confirmedRename';
 import { storeTokens, clearTokens, markRefreshUncertain, CredentialStorageError } from '../../core/storage/secure';
 import { refreshCredentials } from '../../core/api/interceptors';
-import { useAuthStore } from './store';
+import { useAuthStore, type SessionStatus } from './store';
 import { UserSchema } from '../../core/api/schemas';
 import type { User } from '../../core/api/schemas';
 import { usePromptStore } from '../prompts/store';
@@ -292,7 +292,11 @@ export async function rejectPasswordChange(context: Awaited<ReturnType<typeof be
   }
 }
 
-export async function finishPasswordChange(generation: number, confirmed: boolean): Promise<void> {
+export async function finishPasswordChange(
+  generation: number,
+  confirmed: boolean,
+  statuses: { confirmed: SessionStatus; uncertain: SessionStatus } = { confirmed: 'password_changed', uncertain: 'password_change_uncertain' },
+): Promise<void> {
   assertIdentityGeneration(generation);
   clearPrivateAccountState();
   try { await clearTokens(generation); }
@@ -302,7 +306,7 @@ export async function finishPasswordChange(generation: number, confirmed: boolea
     throw error;
   }
   assertIdentityGeneration(generation);
-  useAuthStore.getState().setSessionStatus(confirmed ? 'password_changed' : 'password_change_uncertain');
+  useAuthStore.getState().setSessionStatus(confirmed ? statuses.confirmed : statuses.uncertain);
 }
 
 let logoutFlight: Promise<void> | null = null;

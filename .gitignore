@@ -71,3 +71,4 @@ Thumbs.db
 .go-tmp/
 
 docs/CURRENT_TASK.md
+docs/isolated_android_emulator_agent_guide.md

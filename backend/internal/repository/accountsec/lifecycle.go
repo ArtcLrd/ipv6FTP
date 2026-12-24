@@ -33,6 +33,21 @@ func lockUsernames(ctx context.Context, tx pgx.Tx, canonicals ...string) error {
 	return nil
 }
 
+// requireLiveSession rechecks, under the account lock, that the calling session still authorizes the principal.
+func requireLiveSession(ctx context.Context, tx pgx.Tx, principalID, sessionID string) error {
+	var live bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM iam.auth_sessions s JOIN iam.devices d ON d.id = s.device_id
+		                WHERE s.id = $1::uuid AND d.principal_id = $2::uuid
+		                  AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp() AND d.revoked_at IS NULL)`, sessionID, principalID).Scan(&live); err != nil {
+		return err
+	}
+	if !live {
+		return service.ErrSessionNotActive
+	}
+	return nil
+}
+
 func (r *Repo) GetProfile(ctx context.Context, principalID string) (service.AccountProfile, error) {
 	var p service.AccountProfile
 	err := r.pool.QueryRow(ctx, `
@@ -66,15 +81,8 @@ func (r *Repo) ChangeUsername(ctx context.Context, principalID, sessionID, newCa
 		if version != credentialVersion {
 			return service.ErrStaleCredential
 		}
-		var live bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM iam.auth_sessions s JOIN iam.devices d ON d.id = s.device_id
-			                WHERE s.id = $1::uuid AND d.principal_id = $2::uuid
-			                  AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp() AND d.revoked_at IS NULL)`, sessionID, principalID).Scan(&live); err != nil {
+		if err := requireLiveSession(ctx, tx, principalID, sessionID); err != nil {
 			return err
-		}
-		if !live {
-			return service.ErrSessionNotActive
 		}
 		var oldName string
 		var changedAt, deadline *time.Time
@@ -129,14 +137,23 @@ func (r *Repo) ChangeUsername(ctx context.Context, principalID, sessionID, newCa
 	})
 }
 
-func (r *Repo) RequestDeletion(ctx context.Context, principalID string, now time.Time) (time.Time, error) {
+func (r *Repo) RequestDeletion(ctx context.Context, principalID, sessionID string, credentialVersion int) (time.Time, error) {
 	var deadline time.Time
 	err := r.withTx(ctx, func(tx pgx.Tx) error {
-		if _, err := lockAccount(ctx, tx, principalID); err != nil {
+		version, err := lockAccount(ctx, tx, principalID)
+		if err != nil {
+			return err
+		}
+		// The middleware and grant checks ran outside this transaction.
+		if version != credentialVersion {
+			return service.ErrStaleCredential
+		}
+		if err := requireLiveSession(ctx, tx, principalID, sessionID); err != nil {
 			return err
 		}
 		var existing *time.Time
-		if err := tx.QueryRow(ctx, `SELECT deletion_deadline FROM iam.accounts WHERE principal_id = $1::uuid`, principalID).Scan(&existing); err != nil {
+		var now time.Time
+		if err := tx.QueryRow(ctx, `SELECT deletion_deadline, clock_timestamp() FROM iam.accounts WHERE principal_id = $1::uuid`, principalID).Scan(&existing, &now); err != nil {
 			return err
 		}
 		if existing != nil {
@@ -156,7 +173,7 @@ func (r *Repo) RequestDeletion(ctx context.Context, principalID string, now time
 			  FROM iam.devices d WHERE d.id = s.device_id AND d.principal_id = $1::uuid`, principalID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
+		_, err = tx.Exec(ctx, `
 			UPDATE iam.recovery_grants SET revoked_at = COALESCE(revoked_at, NOW())
 			 WHERE principal_id = $1::uuid AND used_at IS NULL`, principalID)
 		if err != nil {
@@ -168,13 +185,18 @@ func (r *Repo) RequestDeletion(ctx context.Context, principalID string, now time
 	return deadline, err
 }
 
-func (r *Repo) CancelDeletion(ctx context.Context, principalID string, now time.Time) error {
+func (r *Repo) CancelDeletion(ctx context.Context, principalID string, credentialVersion int) error {
 	return r.withTx(ctx, func(tx pgx.Tx) error {
-		if _, err := lockAccount(ctx, tx, principalID); err != nil {
+		version, err := lockAccount(ctx, tx, principalID)
+		if err != nil {
 			return err
 		}
+		if version != credentialVersion {
+			return service.ErrStaleCredential
+		}
 		var deadline *time.Time
-		if err := tx.QueryRow(ctx, `SELECT deletion_deadline FROM iam.accounts WHERE principal_id = $1::uuid`, principalID).Scan(&deadline); err != nil {
+		var now time.Time
+		if err := tx.QueryRow(ctx, `SELECT deletion_deadline, clock_timestamp() FROM iam.accounts WHERE principal_id = $1::uuid`, principalID).Scan(&deadline, &now); err != nil {
 			return err
 		}
 		if deadline == nil {
@@ -183,7 +205,7 @@ func (r *Repo) CancelDeletion(ctx context.Context, principalID string, now time.
 		if !accountpolicy.DeletionCancelable(*deadline, now) {
 			return service.ErrDeletionExpired
 		}
-		_, err := tx.Exec(ctx, `
+		_, err = tx.Exec(ctx, `
 			UPDATE iam.accounts SET deletion_requested_at = NULL, deletion_deadline = NULL, profile_revision = profile_revision + 1
 			 WHERE principal_id = $1::uuid`, principalID)
 		if err != nil {
@@ -194,17 +216,32 @@ func (r *Repo) CancelDeletion(ctx context.Context, principalID string, now time.
 	})
 }
 
-func (r *Repo) FindAccountForLogin(ctx context.Context, username string) (string, string, error) {
+func (r *Repo) FindAccountForLogin(ctx context.Context, username string) (string, string, int, error) {
 	var id, hash string
+	var version int
 	err := r.pool.QueryRow(ctx, `
-		SELECT a.principal_id::text, a.password_hash
+		SELECT a.principal_id::text, a.password_hash, a.credential_version
 		  FROM iam.accounts a
 		  JOIN iam.principals p ON p.id = a.principal_id
-		 WHERE LOWER(a.username) = LOWER($1) AND p.disabled_at IS NULL`, accountpolicy.CanonicalUsername(username)).Scan(&id, &hash)
+		 WHERE LOWER(a.username) = LOWER($1) AND p.disabled_at IS NULL`, accountpolicy.CanonicalUsername(username)).Scan(&id, &hash, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", service.ErrAccountNotFound
+		return "", "", 0, service.ErrAccountNotFound
 	}
-	return id, hash, err
+	return id, hash, version, err
+}
+
+func (r *Repo) DeletionDeadline(ctx context.Context, principalID string, credentialVersion int) (*time.Time, error) {
+	var deadline *time.Time
+	// One statement, so the version check and the state it discloses share a snapshot.
+	err := r.pool.QueryRow(ctx, `
+		SELECT a.deletion_deadline
+		  FROM iam.accounts a
+		  JOIN iam.principals p ON p.id = a.principal_id
+		 WHERE a.principal_id = $1::uuid AND a.credential_version = $2 AND p.disabled_at IS NULL`, principalID, credentialVersion).Scan(&deadline)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, service.ErrStaleCredential
+	}
+	return deadline, err
 }
 
 func (r *Repo) ListSessions(ctx context.Context, principalID string, limit int) ([]service.SessionInfo, error) {
@@ -259,15 +296,8 @@ func (r *Repo) RevokeAllSessions(ctx context.Context, principalID, callerSession
 		}
 		// The middleware authorised the caller before this lock; a newer sign-in may have revoked
 		// that session and created a replacement. Only a still-live caller may revoke everything.
-		var live bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM iam.auth_sessions s JOIN iam.devices d ON d.id = s.device_id
-			                WHERE s.id = $1::uuid AND d.principal_id = $2::uuid
-			                  AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp() AND d.revoked_at IS NULL)`, callerSessionID, principalID).Scan(&live); err != nil {
+		if err := requireLiveSession(ctx, tx, principalID, callerSessionID); err != nil {
 			return err
-		}
-		if !live {
-			return service.ErrSessionNotActive
 		}
 		var changed bool
 		if err := tx.QueryRow(ctx, `WITH revoked AS (UPDATE iam.auth_sessions s SET revoked_at=NOW() FROM iam.devices d WHERE d.id=s.device_id AND d.principal_id=$1::uuid AND s.revoked_at IS NULL RETURNING s.id) SELECT EXISTS(SELECT 1 FROM revoked)`, principalID).Scan(&changed); err != nil {

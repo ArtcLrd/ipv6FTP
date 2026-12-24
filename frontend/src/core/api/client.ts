@@ -20,6 +20,9 @@ const publicPostPaths = new Set([
   '/api/v2/auth/setup/resume',
   '/api/v2/auth/enroll/challenge',
   '/api/v2/auth/enroll/finish',
+  // Deletion revoked every session, so these prove the password directly.
+  '/api/v2/account/deletion/status',
+  '/api/v2/account/deletion/cancel',
 ]);
 const setupPaths = new Set([
   '/api/v2/auth/bootstrap', '/api/v2/account/reauth', '/api/v2/account/recovery-codes',

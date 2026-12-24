@@ -27,7 +27,7 @@ export interface User {
 }
 
 export type IdentityMode = 'initializing' | 'guest' | 'registered' | 'anonymous';
-export type SessionStatus = 'restoring' | 'signed_out' | 'enrolling' | 'setup' | 'authenticated' | 'restricted' | 'pending_deletion' | 'quota_gated' | 'password_changing' | 'password_changed' | 'password_change_uncertain' | 'offline' | 'storage_unavailable' | 'recovery_required' | 'terminating' | 'logout_failed' | 'logout_unconfirmed' | 'upgrade_required';
+export type SessionStatus = 'restoring' | 'signed_out' | 'enrolling' | 'setup' | 'authenticated' | 'restricted' | 'pending_deletion' | 'quota_gated' | 'password_changing' | 'password_changed' | 'password_change_uncertain' | 'deletion_scheduled' | 'deletion_unconfirmed' | 'offline' | 'storage_unavailable' | 'recovery_required' | 'terminating' | 'logout_failed' | 'logout_unconfirmed' | 'upgrade_required';
 
 interface AuthState {
   user: User | null;

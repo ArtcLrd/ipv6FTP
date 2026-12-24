@@ -35,10 +35,12 @@ type lifeAcct struct {
 }
 
 type fakeLifeRepo struct {
-	accts    map[string]*lifeAcct
-	retired  map[string]bool
-	sessions map[string][]SessionInfo
-	revoked  map[string]bool
+	clock      *time.Time // stands in for the database clock
+	staleLogin bool
+	accts      map[string]*lifeAcct
+	retired    map[string]bool
+	sessions   map[string][]SessionInfo
+	revoked    map[string]bool
 
 	revokeAllCalls int
 }
@@ -112,11 +114,18 @@ func (f *fakeLifeRepo) ChangeUsername(_ context.Context, pid, sid, canon string,
 	return nil
 }
 
-func (f *fakeLifeRepo) RequestDeletion(_ context.Context, pid string, now time.Time) (time.Time, error) {
+func (f *fakeLifeRepo) RequestDeletion(_ context.Context, pid, sid string, version int) (time.Time, error) {
 	a, err := f.acct(pid)
 	if err != nil {
 		return time.Time{}, err
 	}
+	if version != max(a.version, 1) {
+		return time.Time{}, ErrStaleCredential
+	}
+	if f.revoked[sid] {
+		return time.Time{}, ErrSessionNotActive
+	}
+	now := *f.clock
 	if a.deadline == nil {
 		d := accountpolicy.DeletionDeadline(now)
 		a.deadline = &d
@@ -125,11 +134,15 @@ func (f *fakeLifeRepo) RequestDeletion(_ context.Context, pid string, now time.T
 	return *a.deadline, nil
 }
 
-func (f *fakeLifeRepo) CancelDeletion(_ context.Context, pid string, now time.Time) error {
+func (f *fakeLifeRepo) CancelDeletion(_ context.Context, pid string, version int) error {
 	a, err := f.acct(pid)
 	if err != nil {
 		return err
 	}
+	if version != max(a.version, 1) {
+		return ErrStaleCredential
+	}
+	now := *f.clock
 	if a.deadline == nil {
 		return ErrNotPendingDeletion
 	}
@@ -140,13 +153,25 @@ func (f *fakeLifeRepo) CancelDeletion(_ context.Context, pid string, now time.Ti
 	return nil
 }
 
-func (f *fakeLifeRepo) FindAccountForLogin(_ context.Context, username string) (string, string, error) {
+func (f *fakeLifeRepo) FindAccountForLogin(_ context.Context, username string) (string, string, int, error) {
 	for pid, a := range f.accts {
 		if strings.EqualFold(a.username, username) {
-			return pid, a.hash, nil
+			version := max(a.version, 1)
+			if f.staleLogin {
+				version++ // the password changes between verification and the locked write
+			}
+			return pid, a.hash, version, nil
 		}
 	}
-	return "", "", ErrAccountNotFound
+	return "", "", 0, ErrAccountNotFound
+}
+
+func (f *fakeLifeRepo) DeletionDeadline(_ context.Context, pid string, version int) (*time.Time, error) {
+	a, err := f.acct(pid)
+	if err != nil || version != max(a.version, 1) {
+		return nil, ErrStaleCredential
+	}
+	return a.deadline, nil
 }
 
 func (f *fakeLifeRepo) ListSessions(_ context.Context, pid string, limit int) ([]SessionInfo, error) {
@@ -201,6 +226,7 @@ func lifeFixture(t *testing.T) (*AccountLifecycleService, *fakeLifeRepo, *time.T
 	}
 	clock := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	svc.now = func() time.Time { return clock }
+	repo.clock = &clock
 	return svc, repo, &clock
 }
 
@@ -286,10 +312,22 @@ func TestDeletionIsFreshAuthGatedIdempotentAndRevokesSessions(t *testing.T) {
 	svc, repo, clock := lifeFixture(t)
 	ctx := context.Background()
 	repo.sessions["p1"] = []SessionInfo{{SessionID: "s1"}, {SessionID: "s2"}}
-	if _, err := svc.RequestDeletion(ctx, "p1", "stale"); errCode(err) != contracts.CodeForbidden {
+	if _, err := svc.RequestDeletion(ctx, "p1", "s-p1", "stale"); errCode(err) != contracts.CodeForbidden {
 		t.Fatalf("no fresh auth: %v", err)
 	}
-	d1, err := svc.RequestDeletion(ctx, "p1", "ok")
+	repo.revoked["s-old"] = true
+	if _, err := svc.RequestDeletion(ctx, "p1", "s-old", "ok"); errCode(err) != contracts.CodeSessionInvalid {
+		t.Fatalf("revoked session: %v", err)
+	}
+	repo.accts["p1"].version = 2
+	if _, err := svc.RequestDeletion(ctx, "p1", "s-p1", "ok"); errCode(err) != contracts.CodeForbidden {
+		t.Fatalf("stale credential: %v", err)
+	}
+	repo.accts["p1"].version = 1
+	if repo.accts["p1"].deadline != nil {
+		t.Fatal("rejected request started deletion")
+	}
+	d1, err := svc.RequestDeletion(ctx, "p1", "s-p1", "ok")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,11 +338,11 @@ func TestDeletionIsFreshAuthGatedIdempotentAndRevokesSessions(t *testing.T) {
 		t.Fatal("sessions survived deletion request")
 	}
 	*clock = clock.Add(time.Hour)
-	d2, err := svc.RequestDeletion(ctx, "p1", "ok")
+	d2, err := svc.RequestDeletion(ctx, "p1", "s-new", "ok")
 	if err != nil || !d2.Equal(d1) {
 		t.Fatalf("repeat request must keep the original deadline: %v %v", d2, err)
 	}
-	st, _ := svc.DeletionStatus(ctx, "p1")
+	st, _ := svc.DeletionStatusForCredentials(ctx, "alice", "correct horse battery staple")
 	if st.State != "pending_deletion" || st.Deadline == nil {
 		t.Fatalf("status %+v", st)
 	}
@@ -314,10 +352,10 @@ func TestDeletionIsFreshAuthGatedIdempotentAndRevokesSessions(t *testing.T) {
 }
 
 func TestCancelDeletionRulesAndGenericFailures(t *testing.T) {
-	svc, _, clock := lifeFixture(t)
+	svc, repo, clock := lifeFixture(t)
 	ctx := context.Background()
 	pw := "correct horse battery staple"
-	if _, err := svc.RequestDeletion(ctx, "p1", "ok"); err != nil {
+	if _, err := svc.RequestDeletion(ctx, "p1", "s-p1", "ok"); err != nil {
 		t.Fatal(err)
 	}
 	for name, args := range map[string][2]string{"wrong password": {"alice", "nope nope nope nope"}, "unknown user": {"nobody", pw}, "not pending": {"bob", pw}} {
@@ -325,13 +363,21 @@ func TestCancelDeletionRulesAndGenericFailures(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	repo.staleLogin = true
+	if st, err := svc.DeletionStatusForCredentials(ctx, "alice", pw); errCode(err) != contracts.CodeForbidden || st.State != "" || st.Deadline != nil {
+		t.Fatalf("status disclosed to a superseded password: %+v %v", st, err)
+	}
+	if err := svc.CancelDeletion(ctx, "alice", pw); errCode(err) != contracts.CodeForbidden || repo.accts["p1"].deadline == nil {
+		t.Fatalf("cancel with a superseded password: %v", err)
+	}
+	repo.staleLogin = false
 	if err := svc.CancelDeletion(ctx, "Alice", pw); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
-	if st, _ := svc.DeletionStatus(ctx, "p1"); st.State != "active" {
+	if st, _ := svc.DeletionStatusForCredentials(ctx, "alice", pw); st.State != "active" {
 		t.Fatalf("not restored: %+v", st)
 	}
-	if _, err := svc.RequestDeletion(ctx, "p1", "ok"); err != nil {
+	if _, err := svc.RequestDeletion(ctx, "p1", "s-p1", "ok"); err != nil {
 		t.Fatal(err)
 	}
 	*clock = clock.Add(accountpolicy.DeletionWindow)

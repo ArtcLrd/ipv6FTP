@@ -30,6 +30,7 @@ const (
 	CodeNotFound          = "not_found"
 	CodeConflict          = "conflict"
 	CodeDeviceKeyRevoked  = "device_key_revoked"
+	CodeDeletionPending   = "deletion_pending"
 	CodeOperationConflict = "operation_conflict"
 	CodePendingOperation  = "pending_operation"
 	CodeQuotaExhausted    = "quota_exhausted"
@@ -47,6 +48,7 @@ var errorStatus = map[string]int{
 	CodeNotFound:          http.StatusNotFound,
 	CodeConflict:          http.StatusConflict,
 	CodeDeviceKeyRevoked:  http.StatusConflict,
+	CodeDeletionPending:   http.StatusForbidden,
 	CodeOperationConflict: http.StatusConflict,
 	CodePendingOperation:  http.StatusConflict,
 	CodeQuotaExhausted:    http.StatusTooManyRequests,

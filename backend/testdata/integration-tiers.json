@@ -39,6 +39,12 @@
     },
     {
       "package": "internal/repository/accountsec",
+      "name": "TestPostgresAccountDeletionRequestAndCancel",
+      "tier": "High",
+      "reason": "Verifies deletion revokes authorization, in-lock cancellation checks, recovery while pending and the deadline boundary."
+    },
+    {
+      "package": "internal/repository/accountsec",
       "name": "TestPostgresAccountEventIsolationAndRollback",
       "tier": "High",
       "reason": "Verifies account-event isolation and transactional rollback in persistent state."

@@ -116,6 +116,10 @@ export function normalizeError(error: unknown): AppError {
       extractedMessage = ERROR_COPY.SERVER_ERROR;
     }
 
+    if (status === 403 && body && typeof body === 'object' && body.code === 'deletion_pending') {
+      return new AppError('This account is scheduled for deletion.', 'auth', 'deletion_pending', error);
+    }
+
     // Handle authentication / authorization issues
     if (status === 401 || status === 403) {
       return new AppError(

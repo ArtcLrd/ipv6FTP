@@ -47,13 +47,18 @@ func (r *Repo) CreatePendingAccount(ctx context.Context, username, passwordHash 
 func (r *Repo) FindEnrollmentLogin(ctx context.Context, username string) (string, string, service.EnrollmentBinding, error) {
 	var principalID, passwordHash string
 	var binding service.EnrollmentBinding
+	// Past-deadline accounts awaiting purge are indistinguishable from unknown ones.
+	var pending bool
 	err := r.pool.QueryRow(ctx, `
-		SELECT a.principal_id::text, a.password_hash, a.credential_version, a.device_generation
+		SELECT a.principal_id::text, a.password_hash, a.credential_version, a.device_generation, a.deletion_deadline IS NOT NULL
 		FROM iam.accounts a JOIN iam.principals p ON p.id = a.principal_id
-		WHERE LOWER(a.username) = LOWER(BTRIM($1)) AND p.disabled_at IS NULL AND a.deletion_deadline IS NULL
-	`, username).Scan(&principalID, &passwordHash, &binding.CredentialVersion, &binding.Generation)
+		WHERE LOWER(a.username) = LOWER(BTRIM($1)) AND p.disabled_at IS NULL
+		  AND (a.deletion_deadline IS NULL OR a.deletion_deadline > clock_timestamp())
+	`, username).Scan(&principalID, &passwordHash, &binding.CredentialVersion, &binding.Generation, &pending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = service.ErrAccountNotFound
+	} else if err == nil && pending {
+		err = service.ErrPendingDeletion
 	}
 	return principalID, passwordHash, binding, err
 }

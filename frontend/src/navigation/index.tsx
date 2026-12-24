@@ -11,6 +11,7 @@ import { AccountSetupPage } from '../pages/AccountSetupPage';
 import { ChangePasswordPage } from '../pages/ChangePasswordPage';
 import { RecoveryCodesPage } from '../pages/RecoveryCodesPage';
 import { ChangeUsernamePage } from '../pages/ChangeUsernamePage';
+import { DeleteAccountPage } from '../pages/DeleteAccountPage';
 import { SessionPage } from '../pages/SessionPage';
 import { ContactsPage } from '../pages/ContactsPage';
 import { CallsPage } from '../pages/CallsPage';
@@ -117,6 +118,17 @@ export function RootNavigator() {
     </View></View>;
   }
 
+  if (status === 'deletion_scheduled' || status === 'deletion_unconfirmed') {
+    const deadline = useAuthStore.getState().stateDeadline;
+    return <View style={lockedStyles.container}><View style={lockedStyles.card}>
+      <Text style={lockedStyles.title}>{status === 'deletion_scheduled' ? 'Deletion scheduled' : 'Deletion unconfirmed'}</Text>
+      <Text style={lockedStyles.body}>{status === 'deletion_scheduled'
+        ? `Deletion is scheduled for ${deadline ? new Date(deadline).toLocaleString() : 'a later date'}. To keep your account, sign in before then and cancel the deletion.`
+        : 'The server response was lost. Sign in to check: if the deletion was scheduled, you will be offered a way to cancel it.'}</Text>
+      <TouchableOpacity style={lockedStyles.button} onPress={() => useAuthStore.getState().clearAuth()}><Text style={lockedStyles.buttonText}>Sign in</Text></TouchableOpacity>
+    </View></View>;
+  }
+
   if (status === 'upgrade_required') {
     return <View style={lockedStyles.container}>
       <Text style={lockedStyles.title}>Update the app to continue</Text>
@@ -169,6 +181,7 @@ export function RootNavigator() {
               <Stack.Screen name="RecoveryCodes" component={RecoveryCodesPage} options={{ headerShown: false }} />
               <Stack.Screen name="ChangeUsername" component={ChangeUsernamePage} options={{ headerShown: false }} />
               <Stack.Screen name="Session" component={SessionPage} options={{ headerShown: false }} />
+              <Stack.Screen name="DeleteAccount" component={DeleteAccountPage} options={{ headerShown: false }} />
               <Stack.Screen
                 name="Login"
                 component={LoginPage}
