@@ -74,7 +74,7 @@ The API process permanently deletes accounts past their 7-day deletion deadline,
 
 **Activation.** Run the count and privilege checks below, then set `ACCOUNT_PURGE_ENABLED=true` on every API instance and restart.
 
-**Pausing.** With the switch off, new requests get `409` and nothing is purged. Status and cancel keep working. Deletions already scheduled stay pending (those past their deadline can no longer sign in) and are purged when it is switched on again, so treat a pause as temporary.
+**Pausing.** With the switch off, new requests get `409` and nothing is purged. Status and cancel keep working. Deletions already scheduled stay pending (those past their deadline can no longer sign in) and are purged when it is switched on again, so treat a pause as temporary. The 7 days is the cancellation window, not a completion time: a pause, a backlog or a failing purge leaves accounts undeleted past their deadline, and the app tells the user that deletion can finish later.
 
 **Backlog.** The first pass purges every account already past its deadline, including test deletions left on that database. Check first, read-only:
 
@@ -99,6 +99,8 @@ SELECT t.name, p.priv, has_table_privilege('ipv6ftp_api', t.name, p.priv) AS gra
 The purge reads all of these; deletes from the account-owned ones; updates `iam.accounts` (row lock), `iam.devices`, `iam.principals` and `iam.username_reservations`; and inserts into `iam.username_reservations`, `iam.account_audit` and `iam.account_outbox`. A missing grant makes each purge roll back and log a warning; grant changes need their own review.
 
 **Backup restore.** A restored backup can bring back purged accounts, lose retirements, forget deletion requests, and revive requests the user has since cancelled. Only the source database records what changed after the backup. **Serve a restored database only with a final export that covers everything up to the recovery cutoff; otherwise keep the API offline.** Periodic exports cannot prove that, and nothing else records these changes yet: if the source database is lost or unreadable, completeness cannot be verified.
+
+**Credential currency.** A restore also brings back the backup's passwords and recovery codes. The export and SQL below do not cover them, and revoking sessions does not stop someone signing in with an old password or code. **Do not open traffic to a restored database unless credential currency is established, or an approved fail-closed credential reset has been completed.** No procedure for either exists yet, so a restored database currently stays offline.
 
 1. Stop every API instance and anything else that writes to the source. Record the time: this is the cutoff.
 2. From the source, take one consistent snapshot (`psql -v ON_ERROR_STOP=1`). The files hold usernames, so restrict access to them.
@@ -148,7 +150,7 @@ DELETE FROM iam.email_challenges;
 COMMIT;
 ```
 
-5. Start with an empty Redis. Enable purge, still unreachable by clients, until all three checks return zero; only then open traffic. Everyone must sign in again.
+5. Start with an empty Redis. Enable purge, still unreachable by clients, until all three checks return zero. Open traffic only if the credential currency condition above is also met. Everyone must sign in again.
 
 ```sql
 SELECT count(*) FROM iam.accounts WHERE deletion_deadline <= now();
@@ -156,7 +158,7 @@ SELECT count(*) FROM iam.auth_sessions WHERE revoked_at IS NULL;
 SELECT count(*) FROM iam.accounts a JOIN iam.username_reservations r ON r.canonical = lower(a.username) AND r.kind = 'retired';
 ```
 
-The checks only confirm that the export was applied; completeness comes from steps 1–3. Passwords and recovery codes still revert to their backup values: a password changed since then works again, as does a recovery code used or replaced since then. Nothing here can detect that; tell affected users to change them. Other changes lost with the backup are also not recovered. The SQL was drilled on 2026-12-25 on a throwaway PostgreSQL 18.4 with synthetic accounts: the export, load and checks ran as written, a session revoked after the backup was live on the raw restore, and every restored session and refresh token was rejected afterwards. Not drilled: a real database, its roles and privileges, data volume, Redis, or stopping real writers.
+The checks only confirm that the export was applied; completeness comes from steps 1–3. Passwords and recovery codes still revert to their backup values: a password changed since then works again, as does a recovery code used or replaced since then. Nothing here can detect that, and telling users to change them does not prevent their use, hence the condition above. Other changes lost with the backup are also not recovered. The SQL was drilled on 2026-12-25 on a throwaway PostgreSQL 18.4 with synthetic accounts: the export, load and checks ran as written, a session revoked after the backup was live on the raw restore, and every restored session and refresh token was rejected afterwards. Not drilled: a real database, its roles and privileges, data volume, Redis, or stopping real writers.
 
 **Rollback.** Pausing or rolling back the build stops further purges; it cannot restore purged accounts. Only a database backup can.
 

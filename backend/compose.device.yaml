@@ -42,7 +42,8 @@ services:
       NOISE_STATIC_KEY: ${IPV6FTP_DEVICE_NOISE_STATIC_KEY:?set by test-device-docker.sh}
       NOISE_KEY_ID: device-test-key
       # Disposable database: purge is safe to run, and device checks need it.
-      ACCOUNT_PURGE_ENABLED: "true"
+      # qa.ps1 -PurgeOff turns it off to check that deletion requests are refused.
+      ACCOUNT_PURGE_ENABLED: "${IPV6FTP_DEVICE_PURGE_ENABLED:-true}"
     ports:
       - "127.0.0.1:8080:8080"
     networks:

@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('run', 'preflight', 'auto', 'logs', 'share', 'down', 'expire', 'purge-status', 'help')]
+  [ValidateSet('run', 'preflight', 'auto', 'logs', 'share', 'down', 'expire', 'purge-status', 'fault', 'help')]
   [string]$Command = 'run',
   [Parameter(Position = 1)]
   [string]$Name,
@@ -15,6 +15,8 @@ param(
   [switch]$SkipAutomated,
   [switch]$SkipManual,
   [switch]$NoLogWindow,
+  [switch]$Faults,
+  [switch]$PurgeOff,
   [string[]]$Hide = @(),
   [string]$Avd = 'test_pixel',
   [string]$AndroidEnv = 'E:\AndroidEnv'
@@ -38,7 +40,7 @@ function Invoke-Run {
   if ($doDevices -and -not $SkipManual) { $plan = Read-Checklist $Checklist }
 
   Write-Stage 'Preflight'
-  $problems = @(Test-Preflight -Target $Target -Automated:$doAutomated -Devices:$doDevices -AndroidEnv $AndroidEnv -Avd $Avd)
+  $problems = @(Test-Preflight -Target $Target -Automated:$doAutomated -Devices:$doDevices -AndroidEnv $AndroidEnv -Avd $Avd -Faults:$Faults)
   if ($problems.Count) {
     Write-Host 'Preflight failed. Nothing was started:' -ForegroundColor Red
     $problems | ForEach-Object { Write-Host "  - $_" }
@@ -47,7 +49,7 @@ function Invoke-Run {
   Write-Host 'Preflight OK' -ForegroundColor Green
   if ($CheckOnly) { return 0 }
 
-  $run = New-Run -Target $Target -Hide $Hide
+  $run = New-Run -Target $Target -Hide $Hide -Faults:$Faults -PurgeOff:$PurgeOff
   Write-Host "Run folder: $($run.Dir)"
   if (-not $NoLogWindow) { Open-LogWindow }
 
@@ -57,6 +59,7 @@ function Invoke-Run {
       Write-Stage 'Environment'
       Start-Devices -Run $run -Target $Target -Avd $Avd
       Start-Backend $run
+      if ($run.Faults) { Start-FaultProxy $run }
       Start-Tunnel $run
       Start-Metro $run
       Invoke-Native -Run $run -Mode $Native
@@ -93,6 +96,7 @@ try {
     }
     'expire' { $code = Invoke-ExpireAccount $Name }
     'purge-status' { $code = Invoke-PurgeStatus $Name }
+    'fault' { $code = Invoke-ArmFault $Name }
     'help' { Get-Content (Join-Path (Get-QaRoot) 'docs\voice-architecture\qa-flow.md') }
   }
 } finally {

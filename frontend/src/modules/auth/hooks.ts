@@ -31,8 +31,8 @@ export function useUsernameAvailability() {
 
 export function useRegister() {
   return useMutation({
-    mutationFn: ({ username, password, signal, onFinishDispatched }: any) =>
-      authApi.register(username, password, { signal, onFinishDispatched }),
+    mutationFn: ({ username, password, signal, onFinishDispatched, onAccountCreated }: any) =>
+      authApi.register(username, password, { signal, onFinishDispatched, onAccountCreated }),
   });
 }
 

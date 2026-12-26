@@ -26,7 +26,7 @@ function Test-PortBusy {
 
 # Returns every problem at once. Changes nothing apart from starting the adb server.
 function Test-Preflight {
-  param([string]$Target, [switch]$Automated, [switch]$Devices, [string]$AndroidEnv, [string]$Avd)
+  param([string]$Target, [switch]$Automated, [switch]$Devices, [string]$AndroidEnv, [string]$Avd, [switch]$Faults)
   $root = Get-QaRoot
   if (Get-State) { 'A previous run is still recorded. Run: .\scripts\qa.ps1 down' }
 
@@ -44,7 +44,9 @@ function Test-Preflight {
   if (-not (Test-Path (Join-Path $root 'frontend\android\gradlew.bat'))) { 'frontend\android is missing: generate the native project first' }
   if (-not ($env:JAVA_HOME -or (Get-Tool 'java'))) { 'Java 17 was not found: set JAVA_HOME' }
   if (-not (Get-Tool 'adb')) { "adb was not found: check $AndroidEnv\env.ps1"; return }
-  foreach ($port in 8080, 8081) { if (Test-PortBusy $port) { "Port $port is in use: stop the other server or Metro first" } }
+  $ports = @(8080, 8081)
+  if ($Faults) { $ports += 8090 }
+  foreach ($port in $ports) { if (Test-PortBusy $port) { "Port $port is in use: stop the other server or Metro first" } }
 
   $found = @(Get-AdbDevices)
   if ($Target -ne 'emulator') {
@@ -60,7 +62,7 @@ function Test-Preflight {
 }
 
 function New-Run {
-  param([string]$Target, [string[]]$Hide)
+  param([string]$Target, [string[]]$Hide, [switch]$Faults, [switch]$PurgeOff)
   $id = Get-Date -Format 'yyyyMMdd-HHmmss'
   $dir = Join-Path (Get-QaRoot) ".qa\runs\$id"
   New-Item -ItemType Directory -Force $dir | Out-Null
@@ -68,9 +70,10 @@ function New-Run {
   $bytes = New-Object byte[] 8
   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
   $suffix = -join ($bytes | ForEach-Object { $_.ToString('x2') })
-  Save-State ([pscustomobject]@{ runDir = $dir; suffix = $suffix; project = ''; processes = @(); devices = @(); emulator = '' })
+  Save-State ([pscustomobject]@{ runDir = $dir; suffix = $suffix; project = ''; processes = @(); devices = @(); emulator = ''; faults = [bool]$Faults })
   return [pscustomobject]@{
     Id = $id; Dir = $dir; Target = $Target; Suffix = $suffix; Project = "ipv6ftp-dev-$suffix"; Url = ''
+    Faults = [bool]$Faults; PurgeOff = [bool]$PurgeOff
     Devices = @(); Automated = New-Object Collections.ArrayList; Steps = New-Object Collections.ArrayList
     Error = ''; Teardown = 'not run'; Completed = $false
   }
@@ -174,6 +177,8 @@ function Start-Backend {
   param($Run)
   Write-Host 'Starting disposable backend (first build can take several minutes)...'
   $env:IPV6FTP_DEVICE_PROJECT_SUFFIX = $Run.Suffix
+  # Always set, so a value left in the caller's shell cannot change a run.
+  $env:IPV6FTP_DEVICE_PURGE_ENABLED = if ($Run.PurgeOff) { 'false' } else { 'true' }
   $state = Get-State
   $state.project = $Run.Project
   Save-State $state
@@ -184,10 +189,22 @@ function Start-Backend {
   Write-Host "Backend healthy (project $($Run.Project))"
 }
 
+function Start-FaultProxy {
+  param($Run)
+  $log = Join-Path $Run.Dir 'fault-proxy.log'
+  $script = Join-Path (Get-QaRoot) 'scripts\qa\fault-proxy.mjs'
+  $armFile = Join-Path $Run.Dir 'fault.armed'
+  $process = Start-Logged 'node' ('"{0}" "{1}" 8090 8080' -f $script, $armFile) $log $Run.Dir
+  Add-StateProcess 'fault-proxy' $process
+  Wait-Until { Test-Url 'http://127.0.0.1:8090/healthz' 'ok' } $process 'Fault proxy' 30 $log
+  Write-Host 'Fault proxy ready'
+}
+
 function Start-Tunnel {
   param($Run)
   $log = Join-Path $Run.Dir 'tunnel.log'
-  $process = Start-Logged 'cloudflared' 'tunnel --no-autoupdate --url http://127.0.0.1:8080' $log $Run.Dir
+  $port = if ($Run.Faults) { 8090 } else { 8080 }
+  $process = Start-Logged 'cloudflared' "tunnel --no-autoupdate --url http://127.0.0.1:$port" $log $Run.Dir
   Add-StateProcess 'tunnel' $process
   $pattern = 'https://(?!api\.)(?:[a-z0-9-]+\.)+trycloudflare\.com'
   Wait-Until { (Read-LogFrom $log 0).Text -match $pattern } $process 'Tunnel' 60 $log
@@ -363,6 +380,17 @@ function Stop-Environment {
 }
 
 # ---- disposable test-data helpers ----
+
+# Arms one lost response in the running fault proxy.
+function Invoke-ArmFault {
+  param([string]$Fault)
+  if ($Fault -cnotin 'reset', 'activate', 'refresh') { throw 'Give a fault: .\scripts\qa.ps1 fault <reset|activate|refresh>' }
+  $state = Get-State
+  if (-not $state -or -not $state.faults) { throw 'No run with -Faults is active. This command only works while such a run is open.' }
+  Set-Content -Path (Join-Path $state.runDir 'fault.armed') -Value $Fault -Encoding ASCII
+  Write-Host "Armed: the next successful '$Fault' request reaches the API, and its reply is withheld once."
+  return 0
+}
 
 function Invoke-QaSql {
   param([string]$Username, [string]$Sql)

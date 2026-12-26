@@ -101,7 +101,7 @@ func TestRepositoryUsesOnlyColumnsThatExist(t *testing.T) {
 
 func TestEveryTableReferencedInRepoIsKnown(t *testing.T) {
 	s := schema(t)
-	src := readFile(t, "repo.go") + readFile(t, "lifecycle.go") + readFile(t, "enroll.go")
+	src := readFile(t, "repo.go") + readFile(t, "lifecycle.go") + readFile(t, "enroll.go") + readFile(t, "enroll_commit.go") + readFile(t, "activate.go")
 	ref := regexp.MustCompile(`\biam\.\w+`)
 	found := map[string]bool{}
 	for _, m := range ref.FindAllString(src, -1) {

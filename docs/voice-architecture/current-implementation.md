@@ -210,7 +210,7 @@ Paths are repository-relative, kept as text so this documentation folder remains
 | Area | Source anchors |
 | --- | --- |
 | Launch and restore | `frontend/App.tsx`; `src/app/bootstrap.ts`; `src/services/authService.ts::initializeSession` |
-| Guest/account lifecycle | `frontend/src/modules/auth/api.ts`; `store.ts`; `hooks.ts`; `core/api/interceptors.ts`; `core/storage/secure.ts` |
+| Guest/account lifecycle | `frontend/src/modules/auth/api.ts` (public surface; `entry.ts`, `bootstrap.ts`, `restore.ts`, `logout.ts`, `passwordChange.ts`, `sessionShared.ts`); `store.ts`; `hooks.ts`; `core/api/interceptors.ts`; `core/storage/secure.ts` |
 | Navigation and restrictions | `frontend/src/navigation/index.tsx`; `pages/LoginPage.tsx`; `pages/RegisterPage.tsx`; `components/PromptCoordinator.tsx` |
 | Call UI and media | `frontend/src/pages/CallsPage.tsx`; `CallPage.tsx`; `modules/call/webrtc.ts`; `api.ts`; `store.ts` |
 | Signaling | `frontend/src/services/signalingService.ts`; `realtime/websocket.ts`; `realtime/sse.ts` |

@@ -169,3 +169,18 @@ it('explains that registration may have completed when the response is lost', ()
   expect(screen.getByText(/Registration could not be confirmed/)).toBeTruthy();
   expect(screen.getByText(/try signing in before registering again/)).toBeTruthy();
 });
+
+it('sends the user to sign in when setup fails after the account was created', () => {
+  const register = jest.fn((args, options) => {
+    args.onAccountCreated();
+    options.onError(new AppError('Too many requests', 'server', 'rate_limited'));
+  });
+  const { screen, navigation } = setup(register);
+  fireEvent.changeText(screen.getByPlaceholderText('Password (min 15 chars)'), 'a longer password');
+  fireEvent.press(screen.getByText('Create Account'));
+  expect(screen.getByText(/account was created, but setup did not finish/)).toBeTruthy();
+  fireEvent.press(screen.getByText('Create Account'));
+  expect(register).toHaveBeenCalledTimes(1);
+  fireEvent.press(screen.getByText('Sign in to reconcile'));
+  expect(navigation.navigate).toHaveBeenCalledWith('Login');
+});

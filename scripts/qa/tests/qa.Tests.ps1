@@ -28,7 +28,10 @@ $tool = $args[0]
 $rest = @($args | Select-Object -Skip 1)
 $line = $rest -join ' '
 $dir = $env:FAKE_DIR
-Add-Content (Join-Path $dir 'calls.log') "$tool $line"
+# Fakes run concurrently, so retry rather than lose a recorded call.
+for ($i = 0; $i -lt 50; $i++) {
+  try { Add-Content (Join-Path $dir 'calls.log') "$tool $line" -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 100 }
+}
 function Wait-ForStop { for ($i = 0; $i -lt 600; $i++) { if (Test-Path (Join-Path $dir 'stopped')) { return }; Start-Sleep -Milliseconds 200 } }
 switch ($tool) {
   'adb' {
@@ -175,6 +178,17 @@ try {
   $r = Invoke-Qa @('preflight', '-Target', 'usb')
   Assert ($r.Code -eq 2 -and $r.Out -match 'No USB phone') 'reports the missing phone'
   Assert ($r.Calls -notmatch 'test-device-docker') 'starts nothing'
+
+  Write-Host 'Fault proxy and purge switch'
+  $r = Invoke-Qa @('run', '-SkipAutomated', '-SkipManual', '-NoLogWindow', '-Faults', '-PurgeOff')
+  Assert ($r.Calls -match 'node .*fault-proxy\.mjs.* 8090 8080') '-Faults starts the proxy'
+  Assert ($r.Calls -match 'cloudflared .*127\.0\.0\.1:8090') 'the tunnel points at the proxy'
+  Assert ($r.Report -match 'Fault proxy: on; account purge: off') 'report records both switches'
+  $r = Invoke-Qa @('run', '-SkipAutomated', '-SkipManual', '-NoLogWindow')
+  Assert ($r.Calls -notmatch 'fault-proxy') 'no proxy by default'
+  Assert ($r.Calls -match 'cloudflared .*127\.0\.0\.1:8080') 'the tunnel points at the API by default'
+  $r = Invoke-Qa @('fault', 'refresh')
+  Assert ($r.Code -ne 0) 'fault refuses outside an active run'
 
   Write-Host 'Data helper without a run'
   $r = Invoke-Qa @('expire', 'someuser')

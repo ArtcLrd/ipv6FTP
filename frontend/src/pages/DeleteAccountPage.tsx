@@ -39,8 +39,8 @@ export function DeleteAccountPage({ navigation }: any) {
   return <ScreenLayout scrollable contentStyle={styles.content}>
     <View>
       <Text style={styles.title}>Delete your account</Text>
-      <Text style={styles.body}>You are signed out immediately. For 7 days you can sign in and cancel.</Text>
-      <Text style={styles.body}>After that the account is permanently deleted and cannot be recovered. Your username, and any you used before, can never be registered again.</Text>
+      <Text style={styles.body}>You are signed out immediately. You have 7 days to sign in and cancel.</Text>
+      <Text style={styles.body}>After that you cannot cancel, and the account is permanently deleted and cannot be recovered. The deletion itself can finish later, for example during server maintenance. Your username, and any you used before, can never be registered again.</Text>
       <GlassInput label="Password" placeholder="Password" value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" />
       {!!error && <Text style={styles.error} accessibilityRole="alert">{error}</Text>}
       <GlassButton title="Delete account" variant="destructive" onPress={() => setConfirming(true)} loading={busy} disabled={busy || !password} />
@@ -49,7 +49,7 @@ export function DeleteAccountPage({ navigation }: any) {
     <ConfirmModal
       visible={confirming}
       title="Schedule deletion?"
-      message="You will be signed out now. The account is permanently deleted after 7 days unless you cancel."
+      message="You will be signed out now. You have 7 days to cancel. After that the account is permanently deleted, which can take longer to finish."
       confirmLabel="Schedule deletion"
       confirmVariant="destructive"
       onConfirm={() => void submit()}

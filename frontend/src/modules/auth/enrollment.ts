@@ -19,6 +19,8 @@ import { normalizeError } from '../../core/api/appErrors';
 export interface EnrollmentOptions {
   signal?: AbortSignal;
   onFinishDispatched?: () => void;
+  /** Registration only: the server created the account, so any later failure is resumed by signing in. */
+  onAccountCreated?: () => void;
 }
 
 export class EnrollmentUncertainError extends Error {
@@ -82,6 +84,7 @@ export async function enrollRegisteredDevice(
       : SetupResumeRequestSchema.parse({ username, password });
     const path = mode === 'register' ? '/api/v2/auth/registered/begin' : '/api/v2/auth/setup/resume';
     const setup = SetupGrantResponseSchema.parse((await client.post(path, body, config)).data);
+    if (mode === 'register') options.onAccountCreated?.();
     checkCurrent();
     const fetchKey = async () => {
       const { data } = await client.get('/api/v2/auth/server-key', { ...config, params: { rotation: 1 } });

@@ -1,0 +1,16 @@
+{
+  "title": "Hold the environment open",
+  "steps": [
+    {
+      "id": "HOLD",
+      "title": "Run tests from docs/QA_PRE_U5.md",
+      "device": "any",
+      "do": [
+        "Keep this window open while you work through the tests for this group.",
+        "Record each result in docs/QA_PRE_U5.md. Type c to copy the redacted logs written since this step began.",
+        "When finished, type p to tear down, or q if you are stopping early."
+      ],
+      "expect": "Every test run in this session has its result recorded in the document. This step is not itself a test result."
+    }
+  ]
+}

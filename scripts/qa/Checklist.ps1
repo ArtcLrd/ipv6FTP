@@ -111,6 +111,7 @@ function Write-Report {
     "# QA run $($Run.Id)", '',
     "- Result: **$Result**",
     "- Target: $($Run.Target)",
+    "- Fault proxy: $(if ($Run.Faults) { 'on' } else { 'off' }); account purge: $(if ($Run.PurgeOff) { 'off' } else { 'on' })",
     "- Disposable project: $(if ($Run.Url) { $Run.Project } else { 'no device environment' })",
     "- Teardown: $($Run.Teardown)"
   )

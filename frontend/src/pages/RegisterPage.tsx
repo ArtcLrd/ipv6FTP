@@ -120,9 +120,11 @@ export function RegisterPage({ navigation, route }: any) {
     controller.current = requestController;
     setFinishPending(false);
     setEnrollmentPending(true);
+    let accountCreated = false;
     registerMutation.mutate(
       { username: username.trim(), password, signal: requestController.signal,
-        onFinishDispatched: () => { if (attempt.current === attemptID) setFinishPending(true); } },
+        onFinishDispatched: () => { if (attempt.current === attemptID) setFinishPending(true); },
+        onAccountCreated: () => { accountCreated = true; } },
       {
         onSuccess: () => { if (attempt.current === attemptID) { controller.current = null; setEnrollmentPending(false); } },
         onError: (error) => {
@@ -130,11 +132,13 @@ export function RegisterPage({ navigation, route }: any) {
           controller.current = null;
           setFinishPending(false);
           setEnrollmentPending(false);
-          const uncertain = error instanceof CredentialStorageError || isEnrollmentUncertain(error) || error instanceof ZodError ||
+          const uncertain = accountCreated || error instanceof CredentialStorageError || isEnrollmentUncertain(error) || error instanceof ZodError ||
             (axios.isAxiosError(error) && (!error.response || error.response.status >= 500));
           setNeedsSignIn(uncertain);
           setErrorMessage(error instanceof CredentialStorageError
             ? 'Your account may have been created, but this device could not save the session. Unlock your device, then try signing in.'
+            : accountCreated
+            ? 'Your account was created, but setup did not finish. Sign in with your password to continue. If that is refused, wait a minute and try again.'
             : (error instanceof ZodError || (axios.isAxiosError(error) && (!error.response || error.response.status >= 500)))
             ? 'Registration could not be confirmed. Your account may have been created; check your connection and try signing in before registering again.'
             : getApiErrorMessage(error, 'Registration failed. Check your connection and try again.'));

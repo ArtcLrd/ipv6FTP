@@ -58,7 +58,7 @@ function Show-Logs {
   Write-Host "Following $runDir (Ctrl+C to stop). Select text and press Enter to copy."
   $offsets = @{}
   $partial = @{}
-  $colors = @{ backend = 'Gray'; metro = 'DarkCyan'; tunnel = 'DarkGray'; 'device-emulator' = 'Yellow'; 'device-usb' = 'Green' }
+  $colors = @{ backend = 'Gray'; metro = 'DarkCyan'; tunnel = 'DarkGray'; 'fault-proxy' = 'Magenta'; 'device-emulator' = 'Yellow'; 'device-usb' = 'Green' }
   while ($true) {
     $active = Test-Path (Join-Path (Get-QaRoot) '.qa\state.json')
     $terms = Get-HiddenTerms $runDir

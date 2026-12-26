@@ -60,6 +60,24 @@ it('requires profile removal before registration', async () => {
   expect(post).not.toHaveBeenCalled();
 });
 
+it('reports the created account when the challenge is rate limited after begin', async () => {
+  const onAccountCreated = jest.fn();
+  post.mockImplementation(async (path: string) => {
+    if (path.endsWith('/begin')) return { data: { setup_grant: 'setup', expires_in_seconds: 900 } };
+    throw { isAxiosError: true, response: { status: 429 } };
+  });
+  await expect(enrollRegisteredDevice('register', 'newname', 'a longer password', { onAccountCreated })).rejects.toMatchObject({ response: { status: 429 } });
+  expect(onAccountCreated).toHaveBeenCalledTimes(1);
+});
+
+it('does not report a created account when begin is refused or on resume', async () => {
+  const onAccountCreated = jest.fn();
+  await expect(enrollRegisteredDevice('resume', 'alice', 'password', { onAccountCreated })).resolves.toEqual(grant);
+  post.mockRejectedValue({ isAxiosError: true, response: { status: 409 } });
+  await expect(enrollRegisteredDevice('register', 'newname', 'a longer password', { onAccountCreated })).rejects.toBeDefined();
+  expect(onAccountCreated).not.toHaveBeenCalled();
+});
+
 it('returns the scoped grant after native proof and marks all proof requests public', async () => {
   await expect(enrollRegisteredDevice('resume', 'Alice', 'password')).resolves.toEqual(grant);
   expect(begin).toHaveBeenCalledWith(expect.objectContaining({ challengeId: challenge, principalId: principal, legacyScope: 'alice' }));

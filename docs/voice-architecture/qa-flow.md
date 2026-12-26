@@ -56,6 +56,7 @@ If PowerShell refuses to run scripts, use `powershell -ExecutionPolicy Bypass -F
 | `down` | Cleans up after a closed window or crash |
 | `expire <username>` | During a run: moves a disposable account's pending deletion past its deadline |
 | `purge-status <username>` | During a run: shows whether that account was purged |
+| `fault <reset\|activate\|refresh>` | During a `-Faults` run: the next successful request of that kind reaches the API and its reply is withheld once |
 | `help` | Prints this document |
 
 | Option | Values | Meaning |
@@ -64,7 +65,9 @@ If PowerShell refuses to run scripts, use `powershell -ExecutionPolicy Bypass -F
 | `-Checklist` | name or file path; default `smoke` | Manual steps to walk through |
 | `-Native` | `auto` (default), `always`, `skip` | Native build, install and instrumentation |
 | `-SkipAutomated` | switch | Go straight to the environment |
-| `-SkipManual` | switch | No checklist |
+| `-SkipManual` | switch | No checklist; the environment is torn down as soon as the app opens |
+| `-Faults` | switch | Puts `scripts/qa/fault-proxy.mjs` (port 8090) between the tunnel and the API, for lost-response tests |
+| `-PurgeOff` | switch | Starts the disposable API with account purge off, so deletion requests are refused |
 | `-NoLogWindow` | switch | Do not open the second window |
 | `-Hide a,b` | words | Extra words to remove from shared text, such as usernames |
 | `-Avd` | default `test_pixel` | Emulator to start |
@@ -133,6 +136,10 @@ For a purge check, a step can tell you to run these in a second terminal while t
 
 `account_removed=true name_retired=true` means the purge happened. `false` means it has not happened yet or did not work; check the `backend` log.
 
+To keep the environment open while following a test document instead of a checklist, use `-Checklist hold`. Its single `PASS` is not a test result.
+
+The current test document is [Pre-U5 audit and test plan](../QA_PRE_U5.md). The proxy has offline tests: `node --test scripts/qa/tests/fault-proxy.test.mjs`.
+
 ## Results and what they mean
 
 ### Step and check statuses
@@ -190,6 +197,7 @@ Each run has its own folder, `.qa\runs\<date-time>\` (ignored by Git).
 | `backend.log` | API and database output, plus harness messages |
 | `tunnel.log` | `cloudflared` output |
 | `metro.log` | Metro bundler output |
+| `fault-proxy.log` | `-Faults` runs: which reply was withheld (method, path, status) |
 | `device-emulator.log`, `device-usb.log` | App JavaScript messages and Android crashes |
 | `auto-<check>.log` | Full output of each automated check |
 | `build-<name>.log` | Native build and instrumentation |
