@@ -2,6 +2,8 @@
 
 This is the operator walkthrough for the implemented disposable Docker integration-test and physical Android-device workflows. It is not an application/deployment specification and does not authorize use of a host, shared, production, or persistent database.
 
+To run these workflows together with one command, a guided manual checklist and a shareable report, see the [one-command QA flow](qa-flow.md). The individual commands below remain valid.
+
 ## Status and evidence
 
 Keep these evidence levels distinct:

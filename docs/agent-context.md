@@ -80,6 +80,7 @@ Lockfiles should be queried for individual packages, not dumped into context. `n
 | Migration execution | `backend/` | User-run after review; not part of ordinary agent validation |
 | Disposable Docker integration tests / schema baseline | `backend/` | User-run: `sh scripts/test-integration-docker.sh` (add `IPV6FTP_SCHEMA_BASELINE_MODE=1` + `IPV6FTP_SCHEMA_BASELINE_CONFIRM=...` to regenerate `db/schema/baseline.sql`); offline-only: `sh scripts/test-integration-docker.Tests.sh` |
 | Disposable Docker backend for a physical phone | `backend/` then `frontend/` | User-run: `sh backend/scripts/test-device-docker.sh`, then `sh frontend/scripts/android-device.sh check\|connect\|module-tests\|install\|teardown` with the phone on USB |
+| One-command QA (automated checks, disposable environment, manual checklist) | repo root | User-run: `.\scripts\qa.ps1` ([guide](voice-architecture/qa-flow.md)); offline-only: `scripts\qa\tests\qa.Tests.ps1` |
 
 The mobile manifest advertises lint/format checks, but no mobile ESLint/Prettier config was found in the inspected tree. Verify installed tools and current configs before treating those scripts as working checks; do not install or upgrade tools just to silence failure.
 

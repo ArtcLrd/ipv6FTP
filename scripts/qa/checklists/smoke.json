@@ -1,0 +1,45 @@
+{
+  "title": "Account smoke test",
+  "steps": [
+    {
+      "id": "S1",
+      "title": "App opens against this run's backend",
+      "device": "any",
+      "do": [
+        "Look at the app the script opened.",
+        "If it shows a saved profile that you know came from an earlier disposable run, use Remove profile from this device. Never remove a real profile."
+      ],
+      "expect": "The sign-in page appears with no red error screen and no connection error."
+    },
+    {
+      "id": "S2",
+      "title": "Create a disposable account",
+      "device": "any",
+      "do": [
+        "Choose Create account and register a new throwaway username and password.",
+        "Save the recovery codes, enter one of them and finish setup."
+      ],
+      "expect": "Setup completes and the Call screen appears."
+    },
+    {
+      "id": "S3",
+      "title": "Sign out and sign back in",
+      "device": "any",
+      "do": [
+        "Sign out from Settings without removing the profile.",
+        "Sign in with the same username and password."
+      ],
+      "expect": "The Call screen returns without asking for recovery setup."
+    },
+    {
+      "id": "S4",
+      "title": "Second device takes over the session",
+      "device": "both",
+      "do": [
+        "Leave the account signed in on the first device.",
+        "Sign in to the same account on the second device, then return to the first and open Settings."
+      ],
+      "expect": "The second device reaches Call. The first device no longer has access and returns to sign-in."
+    }
+  ]
+}

@@ -72,3 +72,6 @@ Thumbs.db
 
 docs/CURRENT_TASK.md
 docs/isolated_android_emulator_agent_guide.md
+
+# Local QA run logs and reports (scripts/qa.ps1)
+.qa/
